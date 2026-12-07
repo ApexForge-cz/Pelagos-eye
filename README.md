@@ -205,6 +205,19 @@ uv run --directory apps/api oceanscope-export-manifest --ingestion-run-id <uuid>
 
 ### Windows 启动与关闭
 
+**推荐：图形化一键启动器（类似 CampusLoop）**
+
+直接双击仓库根目录的 **`OceanScope_Launcher.exe`**（源码位于 `scripts/launcher/`，由 `scripts/launcher/build_launcher.ps1` 使用系统自带 `.NET 4.x csc.exe` 编译）：
+- 内置 **6 项实时健康看板**（Docker 引擎、PostGIS & Redis、FastAPI `:8010`、3D 指挥中心 `:5173`、官方数据源可用数、Open-Meteo 风场模型），每 5 秒自动刷新。
+- 点击 **Start OceanScope** 自动拉起容器、执行 `alembic upgrade head`、同步最新 **USGS 24h 官方地震流**与 **Open-Meteo 海洋预报**、启动前后端并自动打开 `http://localhost:5173/`。
+- 点击 **Stop Safely (Keep Data)** 安全停止服务且完整保留数据库数据；也可在终端直接执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action Start
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action SyncFeeds
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action Stop
+```
+
 先在**仓库根目录**（包含 `package.json` 的目录）打开 PowerShell。Docker Desktop
 的 Linux 引擎需要处于 Running 状态；首次安装前端依赖执行一次 `npm ci`，
 日常启动无需重复安装。

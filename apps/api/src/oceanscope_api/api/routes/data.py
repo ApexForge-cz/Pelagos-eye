@@ -2,11 +2,18 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from oceanscope_api.db.session import get_session
+from oceanscope_api.provenance.diagnostics import (
+    DEFAULT_DIAGNOSTICS_LIMIT,
+    MAX_DIAGNOSTICS_LIMIT,
+    IngestionDiagnosticsQuery,
+    IngestionDiagnosticsService,
+    SqlAlchemyIngestionDiagnosticsRepository,
+)
 from oceanscope_api.status.repository import SqlAlchemySourceStatusRepository
 from oceanscope_api.status.service import SourceStatusService
 
@@ -89,6 +96,51 @@ def get_source_status_service(
     return SourceStatusService(SqlAlchemySourceStatusRepository(session))
 
 
+def get_ingestion_diagnostics_service(
+    session: Annotated[Session, Depends(get_session)],
+) -> IngestionDiagnosticsService:
+    return IngestionDiagnosticsService(SqlAlchemyIngestionDiagnosticsRepository(session))
+
+
+class IngestionRunDiagnosticResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    run_id: UUID
+    source_slug: str
+    source_display_name: str
+    data_version: str | None
+    schema_version: str | None
+    status: Literal["running", "succeeded", "partial", "failed"]
+    source_state: Literal["LIVE", "CACHED", "DELAYED", "OFFLINE"]
+    cache_age_seconds: int | None
+    started_at: datetime
+    finished_at: datetime | None
+    duration_seconds: float | None
+    records_received: int
+    records_accepted: int
+    records_rejected: int
+    acceptance_rate: float | None
+    rejection_rate: float | None
+    failure_category: str | None
+    failure_reason: str | None
+    code_revision: str
+    quality_issue_count: int
+    quality_issues: list[QualityIssueResponse]
+
+
+class IngestionDiagnosticsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    schema_version: str
+    generated_at: datetime
+    limit: int
+    source_slug: str | None
+    status_filter: str | None
+    total_matching: int
+    truncated: bool
+    runs: list[IngestionRunDiagnosticResponse]
+
+
 @router.get("/sources", response_model=SourceCatalogResponse)
 def list_sources(
     service: Annotated[SourceStatusService, Depends(get_source_status_service)],
@@ -96,3 +148,17 @@ def list_sources(
     """Return source provenance and current/last-usable ingestion states."""
     sources = [SourceStatusResponse.model_validate(source) for source in service.list_sources()]
     return SourceCatalogResponse(generated_at=datetime.now(UTC), sources=sources)
+
+
+@router.get("/runs", response_model=IngestionDiagnosticsResponse)
+def list_ingestion_runs(
+    service: Annotated[IngestionDiagnosticsService, Depends(get_ingestion_diagnostics_service)],
+    source_slug: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    status: Annotated[Literal["running", "succeeded", "partial", "failed"] | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_DIAGNOSTICS_LIMIT)] = DEFAULT_DIAGNOSTICS_LIMIT,
+) -> IngestionDiagnosticsResponse:
+    """Return bounded, read-only diagnostics for stored ingestion runs."""
+    report = service.summarize(
+        IngestionDiagnosticsQuery(source_slug=source_slug, status=status, limit=limit)
+    )
+    return IngestionDiagnosticsResponse.model_validate(report)

@@ -255,3 +255,23 @@ def test_provider_reuses_a_verified_local_archive(tmp_path: Path) -> None:
     assert fetched.checksum_sha256 == hashlib.sha256(content).hexdigest()
     assert fetched.source_state is SourceState.CACHED
     assert fetched.cache_age_seconds is not None
+
+
+def test_parser_bounds_memory_when_rows_exceed_record_limit(tmp_path: Path) -> None:
+    rows = [
+        row(
+            MMSI=f"{366000000 + index:09d}",
+            BaseDateTime=f"2024-01-14T00:{(index // 60) % 60:02d}:{index % 60:02d}",
+        )
+        for index in range(120)
+    ]
+    rows.append(rows[0])  # duplicate of accepted first row
+    content = compressed_csv(rows)
+
+    parsed = MarineCadastreCsvParser().parse(archive(tmp_path, content, request(record_limit=10)))
+
+    assert parsed.records_received == 121
+    assert len(parsed.records) == 10
+    assert parsed.records_duplicate == 1
+    assert parsed.records_capped == 110
+    assert parsed.records_rejected == 0

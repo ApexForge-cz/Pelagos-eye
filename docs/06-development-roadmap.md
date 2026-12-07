@@ -2,11 +2,13 @@
 
 This roadmap is sequential at the gate level, not a promise of dates. Each phase may contain small vertical slices. A later phase starts only after its dependencies and acceptance evidence exist.
 
-Current state on 2026-09-19: Phase 0, Phase 1, Phase 2, and Phase 3 are complete. Phase 4
-Live AIS remains planned and requires a separate owner authorization. Developer A remains Project
-Lead + Full-Stack GIS Engineer with about 65%-70% of the forward workload; Developer B is
-Data & Platform Engineer with about 30%-35%. Existing Ownership Wins: stable modules are not
-moved merely to fit the new responsibility table.
+Current state on 2026-12-07: Phases 0 through 3 are complete, and Phases 4 through 10 plus
+Developer B stages B1 through B8 are implemented and verified locally (see `CHANGELOG.md`,
+`docs/b-deliveries/B3`–`B8`, and `docs/41-full-platform-verification.md`). Public cloud
+deployment and external hosting remain separate operational steps beyond local verification.
+Developer A remains Project Lead + Full-Stack GIS Engineer with about 65%-70% of the forward
+workload; Developer B is Data & Platform Engineer with about 30%-35%. Existing Ownership Wins:
+stable modules are not moved merely to fit the new responsibility table.
 
 ## Phase 0 — Research & Planning
 

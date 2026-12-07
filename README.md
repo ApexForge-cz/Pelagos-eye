@@ -5,9 +5,9 @@
 
 快速入口：[Windows 启动与关闭](#windows-启动与关闭)
 
-**Status: Phase 3 Complete — Digital Earth**
+**Status: Phases 0–10 Implemented & Verified Locally (including Developer B B1–B8)**
 
-OceanScope is a map-first web platform for exploring maritime activity, ports, ocean conditions, and risk signals. Phases 0 through 3 are complete. Phase 2 delivered the shared provenance foundation, reproducible imports from five official source families, bounded public queries, and a minimal real-data status UI. Phase 3 delivered accepted 2D and focused 3D spatial workspaces over real port, earthquake, and marine-forecast data. No public WPI or restricted historical-AIS record API, live AIS layer, or production deployment is claimed yet.
+OceanScope is a map-first maritime situational-awareness and analytics platform combining a 3D Digital Earth Command Center and 2D analytical workspace with traceable official data. Phases 0 through 10 and Developer B stages B1 through B8 are implemented and verified locally over real ingested UN/LOCODE ports, NOAA MarineCadastre U.S.-water historical AIS, USGS earthquakes, Open-Meteo Marine forecasts, and the bounded Pelyr OPEN-AIS Gulf of Finland runtime. Capability boundaries remain explicit: Live AIS is bounded to the fixed Gulf of Finland pilot with zero persistence; historical AIS analytics cover bounded U.S. waters only (`NO COVERAGE` elsewhere); NGA WPI stays internal pending terms review; and public multi-user cloud hosting requires external TLS/auth/operations setup.
 
 ## Project Vision
 
@@ -142,19 +142,19 @@ See [docs/03-data-sources.md](docs/03-data-sources.md) for verified endpoints, f
 ## Roadmap
 
 
-| Phase | Focus                  | Status   |
-| ----- | ---------------------- | -------- |
-| 0     | Research & Planning    | Complete |
-| 1     | Engineering Foundation | Complete |
-| 2     | Real Data Foundation   | Complete |
-| 3     | Digital Earth          | Complete |
-| 4     | Live AIS               | Planned  |
-| 5     | Historical Analytics   | Planned  |
-| 6     | Risk & Anomaly Engine  | Planned  |
-| 7     | Advanced Visualization | Planned  |
-| 8     | Intelligence           | Planned  |
-| 9     | QA & Security          | Planned  |
-| 10    | Production Release     | Planned  |
+| Phase | Focus                  | Status             |
+| ----- | ---------------------- | ------------------ |
+| 0     | Research & Planning    | Complete           |
+| 1     | Engineering Foundation | Complete           |
+| 2     | Real Data Foundation   | Complete           |
+| 3     | Digital Earth          | Complete           |
+| 4     | Live AIS               | Implemented, local |
+| 5     | Historical Analytics   | Implemented, local |
+| 6     | Risk & Anomaly Engine  | Implemented, local |
+| 7     | Advanced Visualization | Implemented, local |
+| 8     | Intelligence           | Implemented, local |
+| 9     | QA & Security          | Implemented, local |
+| 10    | Production Release     | Local RC ready     |
 
 Detailed objectives, dependencies, risks, acceptance criteria, and definitions of done are in [docs/06-development-roadmap.md](docs/06-development-roadmap.md).
 

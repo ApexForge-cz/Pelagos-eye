@@ -11,9 +11,11 @@ import {
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
+import type { GeofenceItem, HistoryCorridorCell, VesselTrack } from '../api/analytics'
 import type { LiveAisPosition } from '../api/liveAis'
 import type { LiveAisClientState } from '../api/liveAisState'
 import type { EarthquakeRecord, PortRecord, ViewportBounds } from '../api/spatial'
+import type { CameraTarget } from './GlobeWorkspace'
 import { LiveAisFollowControl } from './LiveAisFollowControl'
 import {
   LIVE_AIS_MAP_LIMIT,
@@ -40,6 +42,12 @@ interface MapWorkspaceProps {
   liveAis?: { state: LiveAisClientState; transportConnected: boolean }
   onVesselSelection?: (position: LiveAisPosition) => void
   selectedVesselMmsi?: string | null
+  cameraTarget?: CameraTarget | null
+  historyTracks?: VesselTrack[]
+  corridorCells?: HistoryCorridorCell[]
+  geofences?: GeofenceItem[]
+  playbackIso?: string | null
+  showHistoryLayers?: boolean
 }
 
 interface MapCallbacks {
@@ -58,6 +66,12 @@ export function MapWorkspace({
   liveAis,
   onVesselSelection,
   selectedVesselMmsi,
+  cameraTarget = null,
+  historyTracks = [],
+  corridorCells = [],
+  geofences = [],
+  playbackIso = null,
+  showHistoryLayers = false,
 }: MapWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
@@ -222,6 +236,31 @@ export function MapWorkspace({
   useEffect(() => {
     liveAisLayerRef.current?.update(visibleVessels)
   }, [visibleVessels])
+
+  useEffect(() => {
+    if (!readyMap || !cameraTarget || typeof readyMap.jumpTo !== 'function') return
+    readyMap.jumpTo({
+      center: [cameraTarget.longitude, cameraTarget.latitude],
+      zoom: cameraTarget.distance && cameraTarget.distance < 2.2 ? 7 : 5.5,
+    })
+  }, [readyMap, cameraTarget])
+
+  useEffect(() => {
+    if (
+      !readyMap ||
+      typeof readyMap.getSource !== 'function' ||
+      typeof readyMap.addSource !== 'function' ||
+      typeof readyMap.addLayer !== 'function'
+    ) {
+      return
+    }
+    syncAnalyticalLayers(readyMap, {
+      historyTracks: showHistoryLayers ? historyTracks : [],
+      corridorCells: showHistoryLayers ? corridorCells : [],
+      geofences,
+      playbackIso: showHistoryLayers ? playbackIso : null,
+    })
+  }, [readyMap, historyTracks, corridorCells, geofences, playbackIso, showHistoryLayers])
   const aisUsable =
     liveAis?.transportConnected &&
     !liveAis.state.requiresSnapshot &&
@@ -383,4 +422,134 @@ function markerElement(kind: 'port' | 'earthquake', label: string) {
 
 function clearMarkers(markers: Marker[]) {
   for (const marker of markers) marker.remove()
+}
+
+function syncAnalyticalLayers(
+  map: MapLibreMap,
+  payload: {
+    historyTracks: VesselTrack[]
+    corridorCells: HistoryCorridorCell[]
+    geofences: GeofenceItem[]
+    playbackIso: string | null
+  },
+) {
+  const trackFeatures = payload.historyTracks.flatMap((track) =>
+    track.segments
+      .filter((segment) => segment.length >= 2)
+      .map((segment) => ({
+        type: 'Feature' as const,
+        properties: { mmsi: track.mmsi, name: track.vessel_name ?? track.mmsi },
+        geometry: {
+          type: 'LineString' as const,
+          coordinates: segment.map((pt) => [pt.longitude, pt.latitude]),
+        },
+      })),
+  )
+  const corridorFeatures = payload.corridorCells.map((cell) => ({
+    type: 'Feature' as const,
+    properties: { density: cell.density_share, positions: cell.position_count },
+    geometry: {
+      type: 'Polygon' as const,
+      coordinates: [
+        [
+          [cell.min_longitude, cell.min_latitude],
+          [cell.max_longitude, cell.min_latitude],
+          [cell.max_longitude, cell.max_latitude],
+          [cell.min_longitude, cell.max_latitude],
+          [cell.min_longitude, cell.min_latitude],
+        ],
+      ],
+    },
+  }))
+  const playbackMs = payload.playbackIso ? Date.parse(payload.playbackIso) : NaN
+  const playbackFeatures = Number.isFinite(playbackMs)
+    ? payload.historyTracks.flatMap((track) => {
+        const allPts = track.segments.flat()
+        const latest = allPts.filter((pt) => Date.parse(pt.observed_at) <= playbackMs).at(-1)
+        if (!latest) return []
+        return [
+          {
+            type: 'Feature' as const,
+            properties: { mmsi: track.mmsi },
+            geometry: {
+              type: 'Point' as const,
+              coordinates: [latest.longitude, latest.latitude],
+            },
+          },
+        ]
+      })
+    : []
+  const geofenceFeatures = payload.geofences.map((fence) => ({
+    type: 'Feature' as const,
+    properties: { name: fence.name },
+    geometry: {
+      type: 'Polygon' as const,
+      coordinates: [
+        [
+          [fence.min_longitude, fence.min_latitude],
+          [fence.max_longitude, fence.min_latitude],
+          [fence.max_longitude, fence.max_latitude],
+          [fence.min_longitude, fence.max_latitude],
+          [fence.min_longitude, fence.min_latitude],
+        ],
+      ],
+    },
+  }))
+
+  upsertGeoJson(map, 'oceanscope-corridors', corridorFeatures, {
+    id: 'oceanscope-corridors-fill',
+    type: 'fill',
+    source: 'oceanscope-corridors',
+    paint: {
+      'fill-color': '#58c4dd',
+      'fill-opacity': ['min', 0.55, ['max', 0.12, ['*', ['get', 'density'], 3.2]]],
+    },
+  })
+  upsertGeoJson(map, 'oceanscope-tracks', trackFeatures, {
+    id: 'oceanscope-tracks-line',
+    type: 'line',
+    source: 'oceanscope-tracks',
+    paint: { 'line-color': '#e6b86b', 'line-width': 2, 'line-opacity': 0.85 },
+  })
+  upsertGeoJson(map, 'oceanscope-playback', playbackFeatures, {
+    id: 'oceanscope-playback-dots',
+    type: 'circle',
+    source: 'oceanscope-playback',
+    paint: {
+      'circle-radius': 4.5,
+      'circle-color': '#ffe08a',
+      'circle-stroke-color': '#04111c',
+      'circle-stroke-width': 1.2,
+    },
+  })
+  upsertGeoJson(map, 'oceanscope-geofences', geofenceFeatures, {
+    id: 'oceanscope-geofences-line',
+    type: 'line',
+    source: 'oceanscope-geofences',
+    paint: {
+      'line-color': '#b6a6eb',
+      'line-width': 1.8,
+      'line-dasharray': [3, 2],
+    },
+  })
+}
+
+function upsertGeoJson(
+  map: MapLibreMap,
+  sourceId: string,
+  features: unknown[],
+  layerSpec: Parameters<MapLibreMap['addLayer']>[0],
+) {
+  const collection = { type: 'FeatureCollection' as const, features }
+  const existing = map.getSource(sourceId) as { setData?: (data: unknown) => void } | undefined
+  if (existing && typeof existing.setData === 'function') {
+    existing.setData(collection)
+    return
+  }
+  try {
+    map.addSource(sourceId, { type: 'geojson', data: collection as never })
+    map.addLayer(layerSpec)
+  } catch {
+    // Style may still be initializing; next state sync will attach cleanly.
+  }
 }

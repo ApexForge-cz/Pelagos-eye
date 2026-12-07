@@ -68,6 +68,10 @@ export interface SystemStatus {
     state: 'LIVE' | 'OFFLINE'
     detail: string
   }
+  redis?: {
+    state: 'LIVE' | 'OFFLINE'
+    detail: string
+  }
 }
 
 export interface PlatformStatus {

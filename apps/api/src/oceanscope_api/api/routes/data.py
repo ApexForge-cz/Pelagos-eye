@@ -6,7 +6,17 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from oceanscope_api import __version__
+from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.settings import get_settings
 from oceanscope_api.db.session import get_session
+from oceanscope_api.earthquakes.artifacts import EarthquakeArtifactStore
+from oceanscope_api.earthquakes.contracts import EarthquakeDataError
+from oceanscope_api.earthquakes.parser import UsgsEarthquakeParser
+from oceanscope_api.earthquakes.provider import UsgsEarthquakeProvider
+from oceanscope_api.earthquakes.service import EarthquakeImportService
+from oceanscope_api.ports.contracts import PortDataError
+from oceanscope_api.ports.download import HttpDownloader
 from oceanscope_api.provenance.diagnostics import (
     DEFAULT_DIAGNOSTICS_LIMIT,
     MAX_DIAGNOSTICS_LIMIT,
@@ -162,3 +172,57 @@ def list_ingestion_runs(
         IngestionDiagnosticsQuery(source_slug=source_slug, status=status, limit=limit)
     )
     return IngestionDiagnosticsResponse.model_validate(report)
+
+
+class EarthquakeRefreshResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    feed: Literal["hour", "day"]
+    data_version: str
+    ingestion_run_id: str
+    status: str
+    records_received: int
+    records_accepted: int
+    records_rejected: int
+    inserted: int
+    updated: int
+    unchanged: int
+    stale_revisions: int
+    artifact_reference: str
+
+
+@router.post("/refresh/earthquakes", response_model=EarthquakeRefreshResponse)
+def refresh_earthquakes(
+    session: Annotated[Session, Depends(get_session)],
+    feed: Annotated[Literal["hour", "day"], Query()] = "day",
+) -> EarthquakeRefreshResponse:
+    """Trigger a bounded, provenance-recorded import from the official USGS GeoJSON feed."""
+    settings = get_settings()
+    try:
+        with HttpDownloader(timeout_seconds=20.0) as downloader:
+            report = EarthquakeImportService(
+                session,
+                EarthquakeArtifactStore(settings.data_directory),
+                code_revision=f"api-refresh-{__version__}",
+            ).import_feed(
+                UsgsEarthquakeProvider(downloader, feed=feed),
+                UsgsEarthquakeParser(),
+            )
+    except (EarthquakeDataError, PortDataError) as error:
+        raise SourceDataUnavailableError(f"USGS earthquake refresh failed: {error}") from error
+    return EarthquakeRefreshResponse(
+        generated_at=datetime.now(UTC),
+        feed=feed,
+        data_version=report.data_version,
+        ingestion_run_id=report.ingestion_run_id,
+        status=report.status,
+        records_received=report.records_received,
+        records_accepted=report.records_accepted,
+        records_rejected=report.records_rejected,
+        inserted=report.inserted,
+        updated=report.updated,
+        unchanged=report.unchanged,
+        stale_revisions=report.stale_revisions,
+        artifact_reference=report.artifact_reference,
+    )

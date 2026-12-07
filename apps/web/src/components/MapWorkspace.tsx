@@ -14,7 +14,12 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import type { GeofenceItem, HistoryCorridorCell, VesselTrack } from '../api/analytics'
 import type { LiveAisPosition } from '../api/liveAis'
 import type { LiveAisClientState } from '../api/liveAisState'
-import type { EarthquakeRecord, PortRecord, ViewportBounds } from '../api/spatial'
+import type {
+  EarthquakeRecord,
+  PortRecord,
+  ViewportBounds,
+  WeatherFieldStation,
+} from '../api/spatial'
 import type { CameraTarget } from './GlobeWorkspace'
 import { LiveAisFollowControl } from './LiveAisFollowControl'
 import {
@@ -29,13 +34,16 @@ setWorkerUrl(workerUrl)
 export type MapSelection =
   | { kind: 'port'; record: PortRecord }
   | { kind: 'earthquake'; record: EarthquakeRecord }
+  | { kind: 'weather'; station: WeatherFieldStation }
   | { kind: 'coordinate'; longitude: number; latitude: number }
 
 interface MapWorkspaceProps {
   ports: PortRecord[]
   earthquakes: EarthquakeRecord[]
+  weatherStations?: WeatherFieldStation[]
   portsVisible: boolean
   earthquakesVisible: boolean
+  weatherVisible?: boolean
   inspectMarine: boolean
   onBoundsChange: (bounds: ViewportBounds) => void
   onSelection: (selection: MapSelection) => void
@@ -58,8 +66,10 @@ interface MapCallbacks {
 export function MapWorkspace({
   ports,
   earthquakes,
+  weatherStations = [],
   portsVisible,
   earthquakesVisible,
+  weatherVisible = true,
   inspectMarine,
   onBoundsChange,
   onSelection,
@@ -75,13 +85,14 @@ export function MapWorkspace({
 }: MapWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
-  const markersRef = useRef<{ ports: Marker[]; earthquakes: Marker[] }>({
+  const markersRef = useRef<{ ports: Marker[]; earthquakes: Marker[]; weather: Marker[] }>({
     ports: [],
     earthquakes: [],
+    weather: [],
   })
   const callbacksRef = useRef({ onBoundsChange, onSelection })
-  const recordsRef = useRef({ ports, earthquakes, inspectMarine })
-  const visibilityRef = useRef({ portsVisible, earthquakesVisible })
+  const recordsRef = useRef({ ports, earthquakes, weatherStations, inspectMarine })
+  const visibilityRef = useRef({ portsVisible, earthquakesVisible, weatherVisible })
   const liveAisLayerRef = useRef<ReturnType<typeof mountLiveAisVesselLayer> | null>(null)
   const liveAisRef = useRef({ liveAis, onVesselSelection })
   const [now, setNow] = useState(() => Date.now())
@@ -100,12 +111,12 @@ export function MapWorkspace({
   }, [onBoundsChange, onSelection])
 
   useEffect(() => {
-    recordsRef.current = { ports, earthquakes, inspectMarine }
-  }, [ports, earthquakes, inspectMarine])
+    recordsRef.current = { ports, earthquakes, weatherStations, inspectMarine }
+  }, [ports, earthquakes, weatherStations, inspectMarine])
 
   useEffect(() => {
-    visibilityRef.current = { portsVisible, earthquakesVisible }
-  }, [portsVisible, earthquakesVisible])
+    visibilityRef.current = { portsVisible, earthquakesVisible, weatherVisible }
+  }, [portsVisible, earthquakesVisible, weatherVisible])
 
   useEffect(() => {
     liveAisRef.current = { liveAis, onVesselSelection }
@@ -184,6 +195,12 @@ export function MapWorkspace({
         visibilityRef.current.earthquakesVisible,
         callbacksRef,
       )
+      activeMarkers.weather = createWeatherMarkers(
+        map,
+        recordsRef.current.weatherStations,
+        visibilityRef.current.weatherVisible,
+        callbacksRef,
+      )
       emitBounds()
       void attachOpenStreetMap(map, basemapController.signal).then((unavailable) => {
         if (!basemapController.signal.aborted) setBasemapUnavailable(unavailable)
@@ -207,6 +224,7 @@ export function MapWorkspace({
       basemapController.abort()
       clearMarkers(activeMarkers.ports)
       clearMarkers(activeMarkers.earthquakes)
+      clearMarkers(activeMarkers.weather)
       liveAisLayerRef.current?.remove()
       liveAisLayerRef.current = null
       map.remove()
@@ -232,6 +250,18 @@ export function MapWorkspace({
       callbacksRef,
     )
   }, [earthquakes, earthquakesVisible])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    clearMarkers(markersRef.current.weather)
+    markersRef.current.weather = createWeatherMarkers(
+      map,
+      weatherStations,
+      weatherVisible,
+      callbacksRef,
+    )
+  }, [weatherStations, weatherVisible])
 
   useEffect(() => {
     liveAisLayerRef.current?.update(visibleVessels)
@@ -409,6 +439,38 @@ function createEarthquakeMarkers(
       callbacks.current.onSelection({ kind: 'earthquake', record })
     })
     return new Marker({ element }).setLngLat([record.longitude, record.latitude]).addTo(map)
+  })
+}
+
+function createWeatherMarkers(
+  map: MapLibreMap,
+  stations: WeatherFieldStation[],
+  visible: boolean,
+  callbacks: RefObject<MapCallbacks>,
+) {
+  if (!visible) return []
+  return stations.map((station) => {
+    const element = document.createElement('button')
+    element.type = 'button'
+    element.className = 'spatial-marker weather'
+    const speedKn = station.wind_speed_kn
+    const flowDeg = ((station.wind_direction_deg ?? 0) + 180) % 360
+    const arrow = document.createElement('span')
+    arrow.className = 'weather-arrow-glyph'
+    arrow.textContent = '↑'
+    arrow.style.transform = `rotate(${flowDeg.toFixed(0)}deg)`
+    const label = document.createElement('span')
+    label.textContent = speedKn !== null ? `${speedKn.toFixed(0)}kt` : '—'
+    element.append(arrow, label)
+    element.setAttribute(
+      'aria-label',
+      `${station.name} 风速 ${speedKn !== null ? `${speedKn.toFixed(1)} kt` : '未知'}`,
+    )
+    element.addEventListener('click', (event) => {
+      event.stopPropagation()
+      callbacks.current.onSelection({ kind: 'weather', station })
+    })
+    return new Marker({ element }).setLngLat([station.longitude, station.latitude]).addTo(map)
   })
 }
 

@@ -7,6 +7,7 @@ export interface DonutSegment {
   color: string
   stateLabel: string
   detail: string
+  onClick?: () => void
 }
 
 export function DonutBreakdownChart({
@@ -45,7 +46,12 @@ export function DonutBreakdownChart({
         {segments.map((seg) => {
           const share = total > 0 ? ((seg.value / total) * 100).toFixed(1) : '—'
           return (
-            <div key={seg.id} className="donut-row">
+            <button
+              key={seg.id}
+              type="button"
+              className={`donut-row ${seg.onClick ? 'is-clickable' : ''}`}
+              onClick={seg.onClick}
+            >
               <span
                 className="donut-dot"
                 style={{ backgroundColor: seg.color }}
@@ -56,7 +62,7 @@ export function DonutBreakdownChart({
               <span className="donut-row-share">
                 {share === '—' ? seg.stateLabel : `${share}%`}
               </span>
-            </div>
+            </button>
           )
         })}
       </div>

@@ -2,18 +2,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from oceanscope_api.core.errors import InvalidQueryError, SourceDataUnavailableError
+from oceanscope_api.core.errors import (
+    InvalidQueryError,
+    ResourceNotFoundError,
+    SourceDataUnavailableError,
+)
 from oceanscope_api.ports.artifacts import LocalArtifactStore
 from oceanscope_api.ports.contracts import (
     PortDataError,
     PortDatasetParser,
     PortDatasetProvider,
     PortSearchQuery,
+    PortSearchRecord,
     PortSearchRepository,
     PortSearchResult,
+    PortSummaryResult,
 )
 from oceanscope_api.ports.repository import SqlAlchemyPortRepository
 from oceanscope_api.provenance.models import IngestionStatus, QualitySeverity, SourceState
@@ -103,6 +110,42 @@ class PortSearchService:
                 )
                 for record in result.records
             ),
+        )
+
+    def get_port(self, port_id: UUID) -> PortSearchRecord:
+        availability = None
+        if self._source_availability is not None:
+            availability = self._source_availability.get_source_availability("unece-unlocode")
+            if availability is None or not availability.has_usable_data:
+                raise SourceDataUnavailableError("UNECE UN/LOCODE data is unavailable")
+        record = self._repository.get_by_id(port_id)
+        if record is None:
+            raise ResourceNotFoundError(f"publishable port {port_id} was not found")
+        if availability is None:
+            return record
+        return replace(
+            record,
+            source_state=availability.state,
+            cache_age_seconds=availability.cache_age_seconds,
+        )
+
+    def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult:
+        if not 1 <= top_countries_limit <= 25:
+            raise InvalidQueryError("top_countries_limit must be between 1 and 25")
+        availability = None
+        if self._source_availability is not None:
+            availability = self._source_availability.get_source_availability("unece-unlocode")
+            if availability is None or not availability.has_usable_data:
+                raise SourceDataUnavailableError("UNECE UN/LOCODE data is unavailable")
+        summary = self._repository.summarize(top_countries_limit=top_countries_limit)
+        if summary is None:
+            raise SourceDataUnavailableError("UNECE UN/LOCODE summary is unavailable")
+        if availability is None:
+            return summary
+        return replace(
+            summary,
+            source_state=availability.state,
+            cache_age_seconds=availability.cache_age_seconds,
         )
 
 

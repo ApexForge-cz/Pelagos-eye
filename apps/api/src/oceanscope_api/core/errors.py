@@ -18,6 +18,10 @@ class SourceDataUnavailableError(RuntimeError):
     """Raised when stored source data is outside its approved freshness window."""
 
 
+class ResourceNotFoundError(LookupError):
+    """Raised when a requested resource does not exist or is not publishable."""
+
+
 class ProblemDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,6 +108,25 @@ async def source_data_unavailable_handler(
     )
 
 
+async def resource_not_found_handler(
+    request: Request,
+    exc: ResourceNotFoundError,
+) -> JSONResponse:
+    problem = ProblemDetail(
+        type="https://oceanscope.invalid/problems/not-found",
+        title="Resource not found",
+        status=404,
+        detail=str(exc) or "The requested resource was not found.",
+        instance=request.url.path,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
+    return JSONResponse(
+        status_code=problem.status,
+        content=problem.model_dump(mode="json", exclude_none=True),
+        media_type="application/problem+json",
+    )
+
+
 def install_exception_handlers(application: FastAPI) -> None:
     application.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
     application.add_exception_handler(DatabaseUnavailableError, database_unavailable_handler)  # type: ignore[arg-type]
@@ -112,3 +135,4 @@ def install_exception_handlers(application: FastAPI) -> None:
         SourceDataUnavailableError,
         source_data_unavailable_handler,  # type: ignore[arg-type]
     )
+    application.add_exception_handler(ResourceNotFoundError, resource_not_found_handler)  # type: ignore[arg-type]

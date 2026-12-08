@@ -33,6 +33,7 @@ data/raw/
 data/staging/
 data/processed/
 data/cache/
+apps/api/data/
 *.parquet
 *.feather
 *.arrow

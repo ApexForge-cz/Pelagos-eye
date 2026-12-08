@@ -121,6 +121,7 @@ export function App() {
 
   const [platform, setPlatform] = useState<PlatformView>({ kind: 'loading' })
   const [refreshKey, setRefreshKey] = useState(0)
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true)
   const [syncingFeeds, setSyncingFeeds] = useState(false)
   const [bounds, setBounds] = useState<ViewportBounds | null>(null)
   const [spatial, setSpatial] = useState<SpatialSnapshot | null>(null)
@@ -171,8 +172,14 @@ export function App() {
   }, [])
 
   const focusCoordinate = useCallback(
-    (longitude: number, latitude: number, label: string, distance = 2.32) => {
-      setCameraTarget({ longitude, latitude, label, distance, nonce: Date.now() })
+    (
+      longitude: number,
+      latitude: number,
+      label: string,
+      distance = 2.45,
+      preserveDistance = false,
+    ) => {
+      setCameraTarget({ longitude, latitude, label, distance, preserveDistance, nonce: Date.now() })
     },
     [],
   )
@@ -242,17 +249,19 @@ export function App() {
           selection.record.longitude,
           selection.record.latitude,
           selection.record.name,
-          2.15,
+          2.45,
+          true,
         )
         notify(
-          `已定位港口：${selection.record.name} (${selection.record.un_locode ?? selection.record.country_code})`,
+          `已选中港口：${selection.record.name} (${selection.record.un_locode ?? selection.record.country_code})`,
         )
       } else if (selection.kind === 'earthquake') {
         focusCoordinate(
           selection.record.longitude,
           selection.record.latitude,
           selection.record.place ?? selection.record.event_id,
-          2.25,
+          2.45,
+          true,
         )
         notify(
           `地震事件 M${selection.record.magnitude?.toFixed(1) ?? '—'} · ${selection.record.place ?? selection.record.event_id}`,
@@ -263,7 +272,8 @@ export function App() {
           selection.station.longitude,
           selection.station.latitude,
           selection.station.name,
-          2.2,
+          2.45,
+          true,
         )
         setTrendTab('weather')
         notify(
@@ -378,6 +388,52 @@ export function App() {
 
     return () => controller.abort()
   }, [refreshKey])
+
+  // Polite visibility-aware live auto-refresh scheduler:
+  // - Live AIS updates continuously via WebSocket
+  // - Status, risk indicators & viewport earthquakes poll every 2 min
+  // - USGS official 24h feed syncs every 5 min (keeps USGS LIVE without expiring)
+  // - Open-Meteo global ocean currents / wind / temperature grid refreshes every 10 min
+  useEffect(() => {
+    if (!autoRefreshEnabled) return
+    let tickCount = 0
+    const intervalId = window.setInterval(() => {
+      if (document.hidden) return
+      tickCount += 1
+
+      // Every 2 min: silent platform status, risk indicators, and viewport snapshot update
+      void loadPlatformStatus()
+        .then((status) => setPlatform({ kind: 'ready', status }))
+        .catch(() => {})
+      void loadRiskIndicators()
+        .then((risks) => {
+          if (risks) setRiskData(risks)
+        })
+        .catch(() => {})
+      if (bounds) {
+        void loadSpatialSnapshot(bounds)
+          .then((snapshot) => setSpatial(snapshot))
+          .catch(() => {})
+      }
+
+      // Every 4 min (tick 2, 4, 6...): pull fresh official USGS 24h feed so earthquakes stay LIVE
+      if (tickCount % 2 === 0) {
+        void refreshEarthquakesFeed('day').catch(() => {})
+      }
+
+      // Every 10 min (tick 5, 10, 15...): refresh global Open-Meteo ocean currents, wind & temp grid
+      if (tickCount % 5 === 0) {
+        void Promise.all([loadWeatherField(true), loadGlobalWeatherGrid(true)])
+          .then(([wField, gGrid]) => {
+            if (wField && Array.isArray(wField.stations)) setWeatherField(wField)
+            if (gGrid && Array.isArray(gGrid.cells)) setGlobalGrid(gGrid)
+          })
+          .catch(() => {})
+      }
+    }, 120_000)
+
+    return () => window.clearInterval(intervalId)
+  }, [autoRefreshEnabled, bounds])
 
   // Bounded spatial viewport snapshot (ports + earthquakes)
   useEffect(() => {
@@ -907,6 +963,26 @@ export function App() {
               2D
             </button>
           </div>
+
+          <button
+            type="button"
+            className={`refresh-button ${autoRefreshEnabled ? 'is-auto-on' : ''}`}
+            aria-pressed={autoRefreshEnabled}
+            onClick={() => {
+              const next = !autoRefreshEnabled
+              setAutoRefreshEnabled(next)
+              notify(
+                next
+                  ? '已开启实时自动更新（AIS 流实时 · 地震 4 分钟 · 全球洋流/气象 10 分钟）'
+                  : '已暂停后台定时自动更新（仍可随时手动点击“同步官源”）',
+                next ? 'emerald' : 'default',
+              )
+            }}
+            title="后台定时刷新实时地震、全球洋流与气象网格（切后台自动暂停）"
+          >
+            <span className={`auto-dot ${autoRefreshEnabled ? 'is-on' : ''}`} aria-hidden="true" />
+            <span>{autoRefreshEnabled ? '自动更新' : '手动更新'}</span>
+          </button>
 
           <button
             type="button"

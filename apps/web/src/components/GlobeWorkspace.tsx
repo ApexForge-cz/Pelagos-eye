@@ -61,6 +61,11 @@ import type {
   WeatherFieldStation,
 } from '../api/spatial'
 import { buildGlobalFieldTexture, EARTH_MODES, type EarthLayerMode } from './globeFieldTextures'
+import {
+  AnimatedGlobeStreamlines,
+  sampleGlobalGridPoint,
+  type HoverMeteoSample,
+} from './globeFlowField'
 import type { MapSelection } from './MapWorkspace'
 
 export type { EarthLayerMode }
@@ -69,6 +74,7 @@ export interface CameraTarget {
   longitude: number
   latitude: number
   distance?: number
+  preserveDistance?: boolean
   label?: string
   nonce: number
 }
@@ -198,6 +204,9 @@ export function GlobeWorkspace({
   const markersRef = useRef<Group | null>(null)
   const weatherGroupRef = useRef<Group | null>(null)
   const globalFlowRef = useRef<Group | null>(null)
+  const streamlinesRef = useRef<AnimatedGlobeStreamlines | null>(null)
+  const seismicRingsRef = useRef<Array<{ mesh: Line; phase: number }>>([])
+  const trackPulsesRef = useRef<Array<{ dot: Mesh; pts: Vector3[]; phase: number }>>([])
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -208,6 +217,7 @@ export function GlobeWorkspace({
   const dataTextureRef = useRef<CanvasTexture | null>(null)
   const controlsRef = useRef<OrbitControls | null>(null)
   const desiredCameraPosRef = useRef<Vector3 | null>(null)
+  const globalGridRef = useRef<GlobalWeatherGridData | null>(globalGrid)
   const callbacksRef = useRef({ onSelection, onVesselSelection, onUnavailable })
   const recordsRef = useRef({
     ports,
@@ -228,6 +238,7 @@ export function GlobeWorkspace({
   const [coordinates, setCoordinates] = useState(
     `${INITIAL_LONGITUDE.toFixed(2)}°, ${INITIAL_LATITUDE.toFixed(2)}°`,
   )
+  const [hoverMeteo, setHoverMeteo] = useState<HoverMeteoSample | null>(null)
   const [reducedMotion] = useState(
     () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
@@ -258,7 +269,7 @@ export function GlobeWorkspace({
       liveVessels,
     }
     if (sceneRef.current && globeRef.current) {
-      replaceMarkers(globeRef.current, markersRef, recordsRef.current)
+      seismicRingsRef.current = replaceMarkers(globeRef.current, markersRef, recordsRef.current)
       replaceWeatherVectors(globeRef.current, weatherGroupRef, weatherStations, weatherVisible)
     }
   }, [
@@ -272,9 +283,10 @@ export function GlobeWorkspace({
     weatherVisible,
   ])
 
-  // Sync 5-mode Global Earth Shader + GPU Meteorological/Current Heatmap Texture + 162-cell Flow Vectors
+  // Sync 5-mode Global Earth Shader + GPU Heatmap + Animated Ocean Current / Wind Streamlines
   useEffect(() => {
     earthModeRef.current = earthMode
+    globalGridRef.current = globalGrid
     setShaderUniform(earthShaderRef.current, 'uEarthMode', EARTH_MODE_INDEX[earthMode])
     if (
       globalGrid &&
@@ -291,13 +303,39 @@ export function GlobeWorkspace({
 
     if (globeRef.current) {
       replaceGlobalFlowVectors(globeRef.current, globalFlowRef, globalGrid, earthMode)
+      if (streamlinesRef.current) {
+        globeRef.current.remove(streamlinesRef.current.mesh)
+        streamlinesRef.current.dispose()
+        streamlinesRef.current = null
+      }
+      if (globalGrid) {
+        if (earthMode === 'currents') {
+          const streams = new AnimatedGlobeStreamlines(globalGrid, 'currents', 1100)
+          globeRef.current.add(streams.mesh)
+          streamlinesRef.current = streams
+        } else if (earthMode === 'wind') {
+          const streams = new AnimatedGlobeStreamlines(globalGrid, 'wind', 1200)
+          globeRef.current.add(streams.mesh)
+          streamlinesRef.current = streams
+        } else if (weatherVisible) {
+          // Gentle ambient real-data wind flow when wind layer is enabled in satellite/terrain/temp modes
+          const streams = new AnimatedGlobeStreamlines(globalGrid, 'wind', 380)
+          globeRef.current.add(streams.mesh)
+          streamlinesRef.current = streams
+        }
+      }
     }
-  }, [earthMode, globalGrid])
+  }, [earthMode, globalGrid, weatherVisible])
 
   useEffect(() => {
     tracksDataRef.current = { historyTracks, showTracks }
     if (globeRef.current) {
-      replaceTracksAndCoverage(globeRef.current, tracksGroupRef, historyTracks, showTracks)
+      trackPulsesRef.current = replaceTracksAndCoverage(
+        globeRef.current,
+        tracksGroupRef,
+        historyTracks,
+        showTracks,
+      )
     }
   }, [historyTracks, showTracks])
 
@@ -344,10 +382,14 @@ export function GlobeWorkspace({
   useEffect(() => {
     if (!cameraTarget || !globeRef.current || !cameraRef.current || !controlsRef.current) return
     const globe = globeRef.current
-    const dist = cameraTarget.distance ?? 2.35
+    const currentDist = cameraRef.current.position.length()
+    // Preserve user's current zoom level when selecting markers directly on the globe (no jarring auto-zoom!)
+    const dist = cameraTarget.preserveDistance
+      ? currentDist
+      : Math.min(currentDist, cameraTarget.distance ?? currentDist)
     const localUnit = lonLatToVector(cameraTarget.longitude, cameraTarget.latitude, 1).normalize()
     const worldDir = localUnit.clone().applyEuler(globe.rotation).normalize()
-    const targetPos = worldDir.multiplyScalar(dist)
+    const targetPos = worldDir.multiplyScalar(Math.max(1.55, Math.min(4.8, dist)))
     controlsRef.current.autoRotate = false
     desiredCameraPosRef.current = targetPos
     if (reducedMotion) {
@@ -638,14 +680,14 @@ export function GlobeWorkspace({
 
     const boundaryController = new AbortController()
     void loadBoundaries(globe, boundariesRef, boundaryController.signal)
-    replaceMarkers(globe, markersRef, recordsRef.current)
+    seismicRingsRef.current = replaceMarkers(globe, markersRef, recordsRef.current)
     replaceWeatherVectors(
       globe,
       weatherGroupRef,
       recordsRef.current.weatherStations,
       recordsRef.current.weatherVisible,
     )
-    replaceTracksAndCoverage(
+    trackPulsesRef.current = replaceTracksAndCoverage(
       globe,
       tracksGroupRef,
       tracksDataRef.current.historyTracks,
@@ -654,7 +696,9 @@ export function GlobeWorkspace({
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
-    controls.dampingFactor = 0.055
+    controls.dampingFactor = 0.06
+    controls.rotateSpeed = 0.65
+    controls.zoomSpeed = 0.7
     controls.enablePan = false
     controls.minDistance = 1.42
     controls.maxDistance = 5.2
@@ -684,6 +728,20 @@ export function GlobeWorkspace({
     controls.addEventListener('start', stopAutomaticMotion)
     controls.addEventListener('end', scheduleAutomaticMotion)
 
+    // Strict drag-vs-click discrimination so rotating the globe with the mouse NEVER triggers marker click/zoom!
+    let pointerDownX = 0
+    let pointerDownY = 0
+    let draggedSinceDown = false
+    const handlePointerDown = (event: PointerEvent) => {
+      pointerDownX = event.clientX
+      pointerDownY = event.clientY
+      draggedSinceDown = false
+      desiredCameraPosRef.current = null
+    }
+    const handleWheel = () => {
+      desiredCameraPosRef.current = null
+    }
+
     const raycaster = new Raycaster()
     const pointer = new Vector2()
     const setPointer = (event: PointerEvent) => {
@@ -705,7 +763,16 @@ export function GlobeWorkspace({
       earthModeRef.current === 'wind' ||
       earthModeRef.current === 'currents'
 
+    let lastHoverSampleMs = 0
     const handlePointerMove = (event: PointerEvent) => {
+      if (
+        event.buttons > 0 &&
+        Math.hypot(event.clientX - pointerDownX, event.clientY - pointerDownY) > 5
+      ) {
+        draggedSinceDown = true
+        renderer.domElement.style.cursor = 'grabbing'
+        return
+      }
       setPointer(event)
       const hitObj = intersectSelectable()
       renderer.domElement.style.cursor = hitObj
@@ -714,12 +781,29 @@ export function GlobeWorkspace({
           ? 'crosshair'
           : 'grab'
       const hit = raycaster.intersectObject(earth, false)[0]
-      if (!hit) return
+      if (!hit) {
+        setHoverMeteo(null)
+        return
+      }
       const local = globe.worldToLocal(hit.point.clone()).normalize()
       const { longitude, latitude } = vectorToLonLat(local)
       setCoordinates(`${longitude.toFixed(2)}°, ${latitude.toFixed(2)}°`)
+
+      const nowMs = performance.now()
+      if (globalGridRef.current && nowMs - lastHoverSampleMs > 85) {
+        lastHoverSampleMs = nowMs
+        setHoverMeteo(sampleGlobalGridPoint(globalGridRef.current, longitude, latitude))
+      }
     }
     const handleClick = (event: PointerEvent) => {
+      // Ignore synthetic click emitted at the end of a mouse drag rotation!
+      if (
+        draggedSinceDown ||
+        Math.hypot(event.clientX - pointerDownX, event.clientY - pointerDownY) > 5
+      ) {
+        draggedSinceDown = false
+        return
+      }
       setPointer(event)
       const hitObj = intersectSelectable()
       const vessel = hitObj?.userData.vessel as LiveAisPosition | undefined
@@ -740,6 +824,8 @@ export function GlobeWorkspace({
       )
       callbacksRef.current.onSelection({ kind: 'coordinate', longitude, latitude })
     }
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown)
+    renderer.domElement.addEventListener('wheel', handleWheel, { passive: true })
     renderer.domElement.addEventListener('pointermove', handlePointerMove)
     renderer.domElement.addEventListener('click', handleClick)
 
@@ -755,15 +841,20 @@ export function GlobeWorkspace({
 
     let animationFrame = 0
     let frameCount = 0
+    let lastFrameMs = performance.now()
     let hidden = document.hidden
     const onVisibilityChange = () => {
       hidden = document.hidden
+      if (!hidden) lastFrameMs = performance.now()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
 
     const render = () => {
       animationFrame = window.requestAnimationFrame(render)
       if (hidden) return
+      const nowMs = performance.now()
+      const dt = Math.min(0.05, Math.max(0.008, (nowMs - lastFrameMs) / 1000))
+      lastFrameMs = nowMs
       frameCount += 1
 
       if (desiredCameraPosRef.current) {
@@ -771,6 +862,27 @@ export function GlobeWorkspace({
         if (camera.position.distanceTo(desiredCameraPosRef.current) < 0.022) {
           camera.position.copy(desiredCameraPosRef.current)
           desiredCameraPosRef.current = null
+        }
+      }
+
+      // Real-data dynamic animations (paused cleanly under prefers-reduced-motion)
+      if (!reducedMotion) {
+        if (streamlinesRef.current) {
+          streamlinesRef.current.step(dt)
+        }
+        const elapsedSec = nowMs * 0.001
+        for (const ring of seismicRingsRef.current) {
+          const cycle = (elapsedSec * 0.36 + ring.phase) % 1
+          ring.mesh.scale.setScalar(0.85 + cycle * 1.95)
+          const mat = ring.mesh.material as LineBasicMaterial
+          mat.opacity = (1 - cycle) * 0.72
+        }
+        for (const pulse of trackPulsesRef.current) {
+          if (pulse.pts.length < 2) continue
+          const t = ((elapsedSec * 0.22 + pulse.phase) % 1) * (pulse.pts.length - 1)
+          const i0 = Math.floor(t)
+          const i1 = Math.min(pulse.pts.length - 1, i0 + 1)
+          pulse.dot.position.lerpVectors(pulse.pts[i0]!, pulse.pts[i1]!, t - i0)
         }
       }
 
@@ -803,12 +915,18 @@ export function GlobeWorkspace({
       boundaryController.abort()
       window.cancelAnimationFrame(animationFrame)
       resizeObserver.disconnect()
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown)
+      renderer.domElement.removeEventListener('wheel', handleWheel)
       renderer.domElement.removeEventListener('pointermove', handlePointerMove)
       renderer.domElement.removeEventListener('click', handleClick)
       controls.removeEventListener('start', stopAutomaticMotion)
       controls.removeEventListener('end', scheduleAutomaticMotion)
       if (resumeRotationTimer !== undefined) window.clearTimeout(resumeRotationTimer)
       controls.dispose()
+      streamlinesRef.current?.dispose()
+      streamlinesRef.current = null
+      seismicRingsRef.current = []
+      trackPulsesRef.current = []
       dataTextureRef.current?.dispose()
       dataTextureRef.current = null
       earthShader.dispose()
@@ -1072,6 +1190,22 @@ export function GlobeWorkspace({
           <span>WGS 84</span>
           <strong>{coordinates}</strong>
         </div>
+        {hoverMeteo &&
+          (hoverMeteo.temperatureC !== null ||
+            hoverMeteo.windSpeedKn !== null ||
+            hoverMeteo.currentVelKmh !== null) && (
+            <div className="globe-hover-telemetry" aria-label="指针位置实时气象读数">
+              {hoverMeteo.temperatureC !== null && (
+                <span>{hoverMeteo.temperatureC.toFixed(1)}°C</span>
+              )}
+              {hoverMeteo.windSpeedKn !== null && (
+                <span>风 {hoverMeteo.windSpeedKn.toFixed(0)}kt</span>
+              )}
+              {hoverMeteo.currentVelKmh !== null && (
+                <span>流 {hoverMeteo.currentVelKmh.toFixed(1)}km/h</span>
+              )}
+            </div>
+          )}
         <div className="globe-status-chips">
           <span className="globe-chip is-weather">{activeMeta.label}</span>
           {showDayNight && <span className="globe-chip is-amber">昼夜 · MODEL</span>}
@@ -1203,7 +1337,7 @@ function replaceMarkers(
     vesselsVisible: boolean
     liveVessels: LiveAisPosition[]
   },
-) {
+): Array<{ mesh: Line; phase: number }> {
   if (markersRef.current) {
     globe.remove(markersRef.current)
     disposeObject(markersRef.current)
@@ -1211,6 +1345,7 @@ function replaceMarkers(
   }
   const group = new Group()
   group.name = 'spatial-markers'
+  const animatedRings: Array<{ mesh: Line; phase: number }> = []
 
   const portGlow = createGlowTexture('#38bdf8')
   const quakeGlow = createGlowTexture('#f43f5e')
@@ -1233,6 +1368,7 @@ function replaceMarkers(
   }
 
   if (records.earthquakesVisible) {
+    let ringIdx = 0
     for (const record of records.earthquakes.slice(0, 100)) {
       const mag = record.magnitude ?? 2.0
       const radius = Math.min(0.028, Math.max(0.011, 0.008 + mag * 0.0032))
@@ -1245,26 +1381,29 @@ function replaceMarkers(
         radius,
       )
       if (mag >= 4.0) {
-        group.add(
-          createTangentRing(
-            record.longitude,
-            record.latitude,
-            0.022 + (mag - 3.5) * 0.01,
-            0xf43f5e,
-          ),
+        const ripple = createTangentRing(
+          record.longitude,
+          record.latitude,
+          0.02 + (mag - 3.5) * 0.008,
+          0xf43f5e,
         )
+        group.add(ripple)
+        animatedRings.push({ mesh: ripple, phase: (ringIdx * 0.19) % 1 })
+        ringIdx += 1
       }
       group.add(marker)
     }
   }
 
   if (records.vesselsVisible) {
+    const headingMat = new LineBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.9 })
     for (const vessel of records.liveVessels.slice(0, 120)) {
+      const pos = lonLatToVector(vessel.longitude, vessel.latitude, EARTH_RADIUS * 1.016)
       const marker = new Group()
-      marker.position.copy(lonLatToVector(vessel.longitude, vessel.latitude, EARTH_RADIUS * 1.016))
+      marker.position.copy(pos)
       marker.userData.vessel = vessel
       const dot = new Mesh(
-        new SphereGeometry(0.009, 10, 8),
+        new SphereGeometry(0.0085, 10, 8),
         new MeshBasicMaterial({ color: 0x34d399, toneMapped: false }),
       )
       dot.userData.vessel = vessel
@@ -1277,15 +1416,40 @@ function replaceMarkers(
           opacity: 0.72,
         }),
       )
-      halo.scale.setScalar(0.048)
+      halo.scale.setScalar(0.044)
       halo.userData.vessel = vessel
       marker.add(halo)
       group.add(marker)
+
+      // Real COG heading vector tick for moving live AIS vessels (SOG > 0.5 kt)
+      if (
+        vessel.course_over_ground_deg !== null &&
+        vessel.speed_over_ground_knots !== null &&
+        vessel.speed_over_ground_knots > 0.5
+      ) {
+        const normal = pos.clone().normalize()
+        const east = new Vector3().crossVectors(new Vector3(0, 1, 0), normal).normalize()
+        const north = new Vector3().crossVectors(normal, east).normalize()
+        const cogRad = degreesToRadians(vessel.course_over_ground_deg)
+        const dir = north
+          .clone()
+          .multiplyScalar(Math.cos(cogRad))
+          .addScaledVector(east, Math.sin(cogRad))
+          .normalize()
+        const tickLen = Math.min(0.048, 0.014 + vessel.speed_over_ground_knots * 0.0014)
+        const tip = pos
+          .clone()
+          .addScaledVector(dir, tickLen)
+          .normalize()
+          .multiplyScalar(EARTH_RADIUS * 1.017)
+        group.add(new Line(new BufferGeometry().setFromPoints([pos, tip]), headingMat))
+      }
     }
   }
 
   globe.add(group)
   markersRef.current = group
+  return animatedRings
 }
 
 function replaceWeatherVectors(
@@ -1375,27 +1539,27 @@ function replaceWeatherVectors(
 }
 
 function createTangentRing(lon: number, lat: number, radius: number, colorHex: number) {
-  const center = lonLatToVector(lon, lat, EARTH_RADIUS * 1.015)
+  const center = lonLatToVector(lon, lat, EARTH_RADIUS * 1.017)
   const normal = center.clone().normalize()
   const ref = Math.abs(normal.y) < 0.95 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
   const u = new Vector3().crossVectors(ref, normal).normalize()
   const v = new Vector3().crossVectors(normal, u).normalize()
+  // Build ring in local coordinates around center so smooth scale expansion stays tangent on sphere
   const pts: Vector3[] = []
-  for (let i = 0; i <= 28; i += 1) {
-    const a = (i / 28) * Math.PI * 2
+  for (let i = 0; i <= 32; i += 1) {
+    const a = (i / 32) * Math.PI * 2
     pts.push(
-      center
-        .clone()
+      new Vector3()
         .addScaledVector(u, Math.cos(a) * radius)
-        .addScaledVector(v, Math.sin(a) * radius)
-        .normalize()
-        .multiplyScalar(EARTH_RADIUS * 1.015),
+        .addScaledVector(v, Math.sin(a) * radius),
     )
   }
-  return new Line(
+  const ring = new Line(
     new BufferGeometry().setFromPoints(pts),
-    new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65 }),
+    new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65, depthWrite: false }),
   )
+  ring.position.copy(center)
+  return ring
 }
 
 function windSpeedColorHex(speedKn: number): number {
@@ -1417,7 +1581,7 @@ function replaceTracksAndCoverage(
   tracksGroupRef: MutableRefObject<Group | null>,
   tracks: VesselTrack[],
   visible: boolean,
-) {
+): Array<{ dot: Mesh; pts: Vector3[]; phase: number }> {
   if (tracksGroupRef.current) {
     globe.remove(tracksGroupRef.current)
     disposeObject(tracksGroupRef.current)
@@ -1426,6 +1590,7 @@ function replaceTracksAndCoverage(
   const group = new Group()
   group.name = 'tracks-and-coverage'
   group.visible = visible
+  const pulses: Array<{ dot: Mesh; pts: Vector3[]; phase: number }> = []
 
   for (const zone of COVERAGE_ZONES) {
     const ringPoints = [
@@ -1446,18 +1611,30 @@ function replaceTracksAndCoverage(
   const trackMaterial = new LineBasicMaterial({
     color: 0xfbbf24,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.72,
   })
+  const pulseGeo = new SphereGeometry(0.0065, 8, 6)
+  const pulseMat = new MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })
+  let pulseIdx = 0
+
   for (const track of tracks.slice(0, 24)) {
     for (const segment of track.segments) {
       if (segment.length < 2) continue
       const pts = segment.map((p) => lonLatToVector(p.longitude, p.latitude, EARTH_RADIUS * 1.01))
       group.add(new Line(new BufferGeometry().setFromPoints(pts), trackMaterial))
+      if (pulses.length < 28) {
+        const dot = new Mesh(pulseGeo, pulseMat)
+        dot.position.copy(pts[0]!)
+        group.add(dot)
+        pulses.push({ dot, pts, phase: (pulseIdx * 0.13) % 1 })
+        pulseIdx += 1
+      }
     }
   }
 
   globe.add(group)
   tracksGroupRef.current = group
+  return pulses
 }
 
 function createGraticuleAndOrbitRing() {

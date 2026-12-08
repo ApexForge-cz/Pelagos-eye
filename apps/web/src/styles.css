@@ -428,6 +428,36 @@ p {
   background: rgb(15 118 110 / 40%);
 }
 
+.refresh-button.is-auto-on {
+  border-color: rgb(52 211 153 / 45%);
+  background: rgb(6 78 59 / 28%);
+  color: #a7f3d0;
+}
+
+.auto-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.auto-dot.is-on {
+  background: var(--green);
+  box-shadow: 0 0 6px rgb(52 211 153 / 75%);
+}
+
+.globe-hover-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: 4px;
+  background: rgb(45 212 191 / 14%);
+  color: #ccfbf1;
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+}
+
 .primary-pill {
   background: rgb(217 119 6 / 26%);
   border-color: rgb(251 191 36 / 58%);

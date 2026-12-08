@@ -5,9 +5,9 @@
 
 快速入口：[Windows 启动与关闭](#windows-启动与关闭)
 
-**Status: Phase 3 Complete — Digital Earth**
+**Status: Phases 0–10 Implemented & Verified Locally (including Developer B B1–B8)**
 
-OceanScope is a map-first web platform for exploring maritime activity, ports, ocean conditions, and risk signals. Phases 0 through 3 are complete. Phase 2 delivered the shared provenance foundation, reproducible imports from five official source families, bounded public queries, and a minimal real-data status UI. Phase 3 delivered accepted 2D and focused 3D spatial workspaces over real port, earthquake, and marine-forecast data. No public WPI or restricted historical-AIS record API, live AIS layer, or production deployment is claimed yet.
+OceanScope is a map-first maritime situational-awareness and analytics platform combining a 3D Digital Earth Command Center and 2D analytical workspace with traceable official data. Phases 0 through 10 and Developer B stages B1 through B8 are implemented and verified locally over real ingested UN/LOCODE ports, NOAA MarineCadastre U.S.-water historical AIS, USGS earthquakes, Open-Meteo Marine forecasts, and the bounded Pelyr OPEN-AIS Gulf of Finland runtime. Capability boundaries remain explicit: Live AIS is bounded to the fixed Gulf of Finland pilot with zero persistence; historical AIS analytics cover bounded U.S. waters only (`NO COVERAGE` elsewhere); NGA WPI stays internal pending terms review; and public multi-user cloud hosting requires external TLS/auth/operations setup.
 
 ## Project Vision
 
@@ -142,19 +142,19 @@ See [docs/03-data-sources.md](docs/03-data-sources.md) for verified endpoints, f
 ## Roadmap
 
 
-| Phase | Focus                  | Status   |
-| ----- | ---------------------- | -------- |
-| 0     | Research & Planning    | Complete |
-| 1     | Engineering Foundation | Complete |
-| 2     | Real Data Foundation   | Complete |
-| 3     | Digital Earth          | Complete |
-| 4     | Live AIS               | Planned  |
-| 5     | Historical Analytics   | Planned  |
-| 6     | Risk & Anomaly Engine  | Planned  |
-| 7     | Advanced Visualization | Planned  |
-| 8     | Intelligence           | Planned  |
-| 9     | QA & Security          | Planned  |
-| 10    | Production Release     | Planned  |
+| Phase | Focus                  | Status             |
+| ----- | ---------------------- | ------------------ |
+| 0     | Research & Planning    | Complete           |
+| 1     | Engineering Foundation | Complete           |
+| 2     | Real Data Foundation   | Complete           |
+| 3     | Digital Earth          | Complete           |
+| 4     | Live AIS               | Implemented, local |
+| 5     | Historical Analytics   | Implemented, local |
+| 6     | Risk & Anomaly Engine  | Implemented, local |
+| 7     | Advanced Visualization | Implemented, local |
+| 8     | Intelligence           | Implemented, local |
+| 9     | QA & Security          | Implemented, local |
+| 10    | Production Release     | Local RC ready     |
 
 Detailed objectives, dependencies, risks, acceptance criteria, and definitions of done are in [docs/06-development-roadmap.md](docs/06-development-roadmap.md).
 
@@ -204,6 +204,19 @@ uv run --directory apps/api oceanscope-export-manifest --ingestion-run-id <uuid>
 ```
 
 ### Windows 启动与关闭
+
+**推荐：图形化一键启动器（类似 CampusLoop）**
+
+直接双击仓库根目录的 **`OceanScope_Launcher.exe`**（源码位于 `scripts/launcher/`，由 `scripts/launcher/build_launcher.ps1` 使用系统自带 `.NET 4.x csc.exe` 编译）：
+- 内置 **6 项实时健康看板**（Docker 引擎、PostGIS & Redis、FastAPI `:8010`、3D 指挥中心 `:5173`、官方数据源可用数、Open-Meteo 风场模型），每 5 秒自动刷新。
+- 点击 **Start OceanScope** 自动拉起容器、执行 `alembic upgrade head`、同步最新 **USGS 24h 官方地震流**与 **Open-Meteo 海洋预报**、启动前后端并自动打开 `http://localhost:5173/`。
+- 点击 **Stop Safely (Keep Data)** 安全停止服务且完整保留数据库数据；也可在终端直接执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action Start
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action SyncFeeds
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1 -Action Stop
+```
 
 先在**仓库根目录**（包含 `package.json` 的目录）打开 PowerShell。Docker Desktop
 的 Linux 引擎需要处于 Running 状态；首次安装前端依赖执行一次 `npm ci`，

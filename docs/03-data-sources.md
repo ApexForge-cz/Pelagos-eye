@@ -225,10 +225,10 @@ Pin the last verified official CSV with checksum and retrieval date. Use UN/LOCO
 
 ### Verified contract
 
-- Endpoint: `https://marine-api.open-meteo.com/v1/marine`.
-- Required coordinates are WGS 84 latitude/longitude; multiple coordinates are supported.
+- Endpoint: `https://marine-api.open-meteo.com/v1/marine` (marine wave/current/SST) and `https://api.open-meteo.com/v1/forecast` (10 m surface wind speed/direction, gusts, sea-level pressure, air temperature — same Open-Meteo CC BY 4.0 non-commercial tier).
+- Required coordinates are WGS 84 latitude/longitude; multiple coordinates are supported via comma-separated batch queries.
 - Outputs include JSON and optional CSV/XLSX representations.
-- Variables include wave height/direction/period, wind waves, swell components, sea-surface temperature, ocean-current velocity/direction, and sea-level height.
+- Variables include wave height/direction/period, wind waves, swell components, sea-surface temperature, ocean-current velocity/direction, sea-level height, and 10 m marine-corridor wind speed/direction/gusts/MSLP.
 - Model resolution and update frequency differ. Examples documented at verification: global wave and ocean products range roughly from 5–50 km and update every 6–24 hours depending on model.
 - Tides/currents and coastal values have explicit accuracy limitations and are not suitable for coastal navigation.
 
@@ -265,7 +265,7 @@ Serve a cached forecast only within an explicit age threshold and retain its ori
 
 - Feed directory: <https://earthquake.usgs.gov/earthquakes/feed/>
 - GeoJSON summary format: <https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php>
-- Integrated past-hour feed: <https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson>
+- Integrated summary feeds: <https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson> (`hour`) and <https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson> (`day`)
 - FDSN event service: <https://earthquake.usgs.gov/fdsnws/event/1/>
 - USGS copyright guidance: <https://www.usgs.gov/faqs/are-usgs-reportspublications-copyrighted>
 

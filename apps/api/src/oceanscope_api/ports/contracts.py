@@ -122,8 +122,38 @@ class PortSearchResult:
     total: int
 
 
+@dataclass(frozen=True)
+class PortCountryCount:
+    country_code: str
+    total_ports: int
+    geocoded_ports: int
+
+
+@dataclass(frozen=True)
+class PortSummaryResult:
+    total_ports: int
+    geocoded_ports: int
+    country_count: int
+    top_countries: tuple[PortCountryCount, ...]
+    source_slug: str
+    source_display_name: str
+    source_url: str
+    attribution_text: str
+    data_version: str
+    schema_version: str
+    published_at: datetime | None
+    retrieved_at: datetime
+    ingested_at: datetime
+    source_state: Literal["LIVE", "CACHED", "DELAYED", "OFFLINE"]
+    cache_age_seconds: int | None
+
+
 class PortSearchRepository(Protocol):
     def search(self, query: PortSearchQuery) -> PortSearchResult: ...
+
+    def get_by_id(self, port_id: UUID) -> PortSearchRecord | None: ...
+
+    def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None: ...
 
 
 class PortDataError(RuntimeError):

@@ -10,6 +10,10 @@ from oceanscope_api.db.session import get_session
 from oceanscope_api.ocean.contracts import MarineForecastQuery
 from oceanscope_api.ocean.repository import SqlAlchemyMarineForecastRepository
 from oceanscope_api.ocean.service import MarineForecastQueryService
+from oceanscope_api.ocean.weather_field import (
+    MarineWeatherFieldService,
+    get_weather_field_service,
+)
 from oceanscope_api.status.repository import SqlAlchemySourceStatusRepository
 from oceanscope_api.status.service import SourceStatusService
 
@@ -131,4 +135,184 @@ def query_marine_forecast(
             )
             for record in result.records
         ],
+    )
+
+
+class WeatherFieldStationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    station_id: str
+    name: str
+    region: str
+    latitude: float
+    longitude: float
+    grid_latitude: float | None
+    grid_longitude: float | None
+    observed_at: str | None
+    wind_speed_kn: float | None
+    wind_direction_deg: float | None
+    wind_gusts_kn: float | None
+    pressure_hpa: float | None
+    air_temperature_c: float | None
+    wave_height_m: float | None
+    wave_direction_deg: float | None
+    wave_period_s: float | None
+    sea_surface_temperature_c: float | None
+    ocean_current_velocity_kmh: float | None
+    ocean_current_direction_deg: float | None
+
+
+class WeatherFieldResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    stations: list[WeatherFieldStationResponse]
+
+
+class PointWeatherHourResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    valid_at: str
+    wind_speed_kn: float | None
+    wind_direction_deg: float | None
+    wind_gusts_kn: float | None
+    pressure_hpa: float | None
+    air_temperature_c: float | None
+    wave_height_m: float | None
+    wave_direction_deg: float | None
+    wave_period_s: float | None
+    sea_surface_temperature_c: float | None
+    ocean_current_velocity_kmh: float | None
+    ocean_current_direction_deg: float | None
+
+
+class PointWeatherResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    requested_latitude: float
+    requested_longitude: float
+    grid_latitude: float | None
+    grid_longitude: float | None
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    marine_coverage: Literal["COVERED", "NO COVERAGE"]
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    hours: list[PointWeatherHourResponse]
+
+
+def get_weather_field_dependency() -> MarineWeatherFieldService:
+    return get_weather_field_service()
+
+
+@router.get("/weather-field", response_model=WeatherFieldResponse)
+def get_weather_field(
+    service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
+    refresh: bool = False,
+) -> WeatherFieldResponse:
+    """Return real Open-Meteo marine wind, wave, and ocean current vectors for 18 global lanes."""
+    snapshot = service.get_weather_field(force_refresh=refresh)
+    return WeatherFieldResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        stations=[WeatherFieldStationResponse.model_validate(item) for item in snapshot.stations],
+    )
+
+
+@router.get("/point", response_model=PointWeatherResponse)
+def get_point_weather(
+    service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
+    latitude: Annotated[float, Query(ge=-90, le=90)],
+    longitude: Annotated[float, Query(ge=-180, le=180)],
+) -> PointWeatherResponse:
+    """Return bounded 24-hour Open-Meteo wind and marine model forecast for one WGS 84 point."""
+    snapshot = service.get_point_weather(latitude=latitude, longitude=longitude)
+    return PointWeatherResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        requested_latitude=snapshot.requested_latitude,
+        requested_longitude=snapshot.requested_longitude,
+        grid_latitude=snapshot.grid_latitude,
+        grid_longitude=snapshot.grid_longitude,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        marine_coverage=snapshot.marine_coverage,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        hours=[PointWeatherHourResponse.model_validate(hour) for hour in snapshot.hours],
+    )
+
+
+class GlobalGridCellResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+    observed_at: str | None
+    temperature_2m_c: float | None
+    wind_speed_kn: float | None
+    wind_direction_deg: float | None
+    pressure_hpa: float | None
+    cloud_cover_pct: float | None
+    sea_surface_temperature_c: float | None
+    wave_height_m: float | None
+    wave_direction_deg: float | None
+    ocean_current_velocity_kmh: float | None
+    ocean_current_direction_deg: float | None
+
+
+class GlobalWeatherGridResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    latitudes: list[float]
+    longitudes: list[float]
+    cells: list[GlobalGridCellResponse]
+
+
+@router.get("/global-grid", response_model=GlobalWeatherGridResponse)
+def get_global_weather_grid(
+    service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
+    refresh: bool = False,
+) -> GlobalWeatherGridResponse:
+    """Return a uniform 9x18 global Open-Meteo temperature, wind, and ocean current grid."""
+    snapshot = service.get_global_grid(force_refresh=refresh)
+    return GlobalWeatherGridResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        latitudes=list(snapshot.latitudes),
+        longitudes=list(snapshot.longitudes),
+        cells=[GlobalGridCellResponse.model_validate(cell) for cell in snapshot.cells],
     )

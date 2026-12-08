@@ -24,6 +24,7 @@ oceanscope-import-history = "oceanscope_api.history.cli:main"
 oceanscope-import-marine = "oceanscope_api.ocean.cli:main"
 oceanscope-import-ports = "oceanscope_api.ports.cli:main"
 oceanscope-export-manifest = "oceanscope_api.provenance.cli:main"
+oceanscope-diagnose-runs = "oceanscope_api.provenance.diagnostics_cli:main"
 
 [dependency-groups]
 dev = [

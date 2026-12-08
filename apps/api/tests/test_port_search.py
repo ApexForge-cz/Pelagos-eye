@@ -3,13 +3,19 @@ from uuid import UUID
 
 import pytest
 
-from oceanscope_api.api.routes.ports import search_ports
-from oceanscope_api.core.errors import InvalidQueryError, SourceDataUnavailableError
+from oceanscope_api.api.routes.ports import get_port, search_ports, summarize_ports
+from oceanscope_api.core.errors import (
+    InvalidQueryError,
+    ResourceNotFoundError,
+    SourceDataUnavailableError,
+)
 from oceanscope_api.main import app
 from oceanscope_api.ports.contracts import (
+    PortCountryCount,
     PortSearchQuery,
     PortSearchRecord,
     PortSearchResult,
+    PortSummaryResult,
 )
 from oceanscope_api.ports.service import PortSearchService
 from oceanscope_api.status.contracts import SourceAvailabilitySnapshot
@@ -24,6 +30,12 @@ def test_search_service_normalizes_user_filters() -> None:
         def search(self, query: PortSearchQuery) -> PortSearchResult:
             self.query = query
             return PortSearchResult(records=(), total=0)
+
+        def get_by_id(self, port_id: UUID) -> PortSearchRecord | None:
+            return None
+
+        def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None:
+            return None
 
     repository = StubRepository()
     service = PortSearchService(repository)
@@ -86,6 +98,12 @@ def test_search_service_rejects_invalid_viewport_bounds(
         def search(self, query: PortSearchQuery) -> PortSearchResult:
             return PortSearchResult(records=(), total=0)
 
+        def get_by_id(self, port_id: UUID) -> PortSearchRecord | None:
+            return None
+
+        def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None:
+            return None
+
     with pytest.raises(InvalidQueryError, match=message):
         PortSearchService(EmptyRepository()).search(search_query)
 
@@ -94,6 +112,12 @@ def test_search_service_rejects_expired_source_data() -> None:
     class EmptyRepository:
         def search(self, query: PortSearchQuery) -> PortSearchResult:
             return PortSearchResult(records=(), total=0)
+
+        def get_by_id(self, port_id: UUID) -> PortSearchRecord | None:
+            return None
+
+        def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None:
+            return None
 
     class OfflineAvailability:
         def get_source_availability(self, slug: str) -> SourceAvailabilitySnapshot | None:
@@ -112,6 +136,12 @@ def test_search_service_rejects_missing_source_data() -> None:
     class EmptyRepository:
         def search(self, query: PortSearchQuery) -> PortSearchResult:
             return PortSearchResult(records=(), total=0)
+
+        def get_by_id(self, port_id: UUID) -> PortSearchRecord | None:
+            return None
+
+        def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None:
+            return None
 
     class MissingAvailability:
         def get_source_availability(self, slug: str) -> SourceAvailabilitySnapshot | None:
@@ -210,3 +240,69 @@ def test_port_search_endpoint_rejects_unbounded_page_size() -> None:
     assert parameters["offset"]["schema"]["maximum"] == 100_000
     for name in ("min_longitude", "min_latitude", "max_longitude", "max_latitude"):
         assert parameters[name]["required"] is False
+
+
+def test_port_detail_and_summary_endpoints_preserve_provenance() -> None:
+    port_id = UUID("00000000-0000-0000-0000-000000000001")
+    sample_record = (
+        StubPortSearchService()
+        .search(
+            PortSearchQuery(
+                text="TEST DATA",
+                country_code="ts",
+                has_coordinates=True,
+                min_longitude=100,
+                min_latitude=10,
+                max_longitude=130,
+                max_latitude=40,
+                limit=10,
+                offset=20,
+            )
+        )
+        .records[0]
+    )
+
+    class DetailRepo:
+        def search(self, query: PortSearchQuery) -> PortSearchResult:
+            return PortSearchResult(records=(), total=0)
+
+        def get_by_id(self, requested_id: UUID) -> PortSearchRecord | None:
+            return sample_record if requested_id == port_id else None
+
+        def summarize(self, *, top_countries_limit: int = 10) -> PortSummaryResult | None:
+            return PortSummaryResult(
+                total_ports=25,
+                geocoded_ports=20,
+                country_count=3,
+                top_countries=(
+                    PortCountryCount(country_code="US", total_ports=12, geocoded_ports=10),
+                    PortCountryCount(country_code="CN", total_ports=8, geocoded_ports=7),
+                )[:top_countries_limit],
+                source_slug="unece-unlocode",
+                source_display_name="TEST DATA UN/LOCODE",
+                source_url="https://example.test/unlocode",
+                attribution_text="TEST DATA attribution",
+                data_version="TEST-DATA-2025",
+                schema_version="unlocode-v1",
+                published_at=NOW,
+                retrieved_at=NOW,
+                ingested_at=NOW,
+                source_state="LIVE",
+                cache_age_seconds=None,
+            )
+
+    service = PortSearchService(DetailRepo())
+    detail = get_port(port_id, service)
+    assert detail.un_locode == "TSTST"
+    assert detail.provenance.source_slug == "test-source"
+
+    with pytest.raises(ResourceNotFoundError):
+        service.get_port(UUID("00000000-0000-0000-0000-000000000999"))
+
+    summary = summarize_ports(service, top_countries_limit=2)
+    assert summary.content_label == "DERIVED"
+    assert summary.total_ports == 25
+    assert summary.top_countries[0].country_code == "US"
+
+    with pytest.raises(InvalidQueryError, match="top_countries_limit"):
+        service.summarize(top_countries_limit=0)

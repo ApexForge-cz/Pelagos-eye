@@ -113,10 +113,10 @@ class MarineCadastreCsvParser:
                         duplicate += 1
                         quality["duplicate"] += 1
                         continue
-                    seen.add(record.record_fingerprint)
                     if len(records) >= archive.request.record_limit:
                         capped += 1
                         continue
+                    seen.add(record.record_fingerprint)
                     for flag in flags:
                         quality[flag] += 1
                     records.append(record)

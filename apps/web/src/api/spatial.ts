@@ -138,6 +138,222 @@ export async function loadMarineForecast(
   return requestLayer<MarineForecastRecord>(`/ocean/forecast?${params}`, signal)
 }
 
+export interface WeatherFieldStation {
+  station_id: string
+  name: string
+  region: string
+  latitude: number
+  longitude: number
+  grid_latitude: number | null
+  grid_longitude: number | null
+  observed_at: string | null
+  wind_speed_kn: number | null
+  wind_direction_deg: number | null
+  wind_gusts_kn: number | null
+  pressure_hpa: number | null
+  air_temperature_c: number | null
+  wave_height_m: number | null
+  wave_direction_deg: number | null
+  wave_period_s: number | null
+  sea_surface_temperature_c: number | null
+  ocean_current_velocity_kmh: number | null
+  ocean_current_direction_deg: number | null
+}
+
+export interface WeatherFieldData {
+  generated_at: string
+  retrieved_at: string
+  content_label: 'MODEL DATA'
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  attribution_text: string
+  warning: string
+  source_urls: string[]
+  stations: WeatherFieldStation[]
+}
+
+export interface PointWeatherHour {
+  valid_at: string
+  wind_speed_kn: number | null
+  wind_direction_deg: number | null
+  wind_gusts_kn: number | null
+  pressure_hpa: number | null
+  air_temperature_c: number | null
+  wave_height_m: number | null
+  wave_direction_deg: number | null
+  wave_period_s: number | null
+  sea_surface_temperature_c: number | null
+  ocean_current_velocity_kmh: number | null
+  ocean_current_direction_deg: number | null
+}
+
+export interface PointWeatherData {
+  generated_at: string
+  retrieved_at: string
+  requested_latitude: number
+  requested_longitude: number
+  grid_latitude: number | null
+  grid_longitude: number | null
+  content_label: 'MODEL DATA'
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  marine_coverage: 'COVERED' | 'NO COVERAGE'
+  attribution_text: string
+  warning: string
+  source_urls: string[]
+  hours: PointWeatherHour[]
+}
+
+export interface EarthquakeRefreshResult {
+  generated_at: string
+  feed: 'hour' | 'day'
+  data_version: string
+  ingestion_run_id: string
+  status: string
+  records_received: number
+  records_accepted: number
+  records_rejected: number
+  inserted: number
+  updated: number
+  unchanged: number
+  stale_revisions: number
+  artifact_reference: string
+}
+
+export interface GlobalGridCell {
+  latitude: number
+  longitude: number
+  observed_at: string | null
+  temperature_2m_c: number | null
+  wind_speed_kn: number | null
+  wind_direction_deg: number | null
+  pressure_hpa: number | null
+  cloud_cover_pct: number | null
+  sea_surface_temperature_c: number | null
+  wave_height_m: number | null
+  wave_direction_deg: number | null
+  ocean_current_velocity_kmh: number | null
+  ocean_current_direction_deg: number | null
+}
+
+export interface GlobalWeatherGridData {
+  generated_at: string
+  retrieved_at: string
+  content_label: 'MODEL DATA'
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  attribution_text: string
+  warning: string
+  source_urls: string[]
+  latitudes: number[]
+  longitudes: number[]
+  cells: GlobalGridCell[]
+}
+
+export async function loadGlobalWeatherGrid(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<GlobalWeatherGridData | null> {
+  try {
+    const query = refresh ? '?refresh=true' : ''
+    const response = await fetch(`/ocean/global-grid${query}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) return null
+    return (await response.json()) as GlobalWeatherGridData
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
+}
+
+export async function loadWeatherField(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<WeatherFieldData | null> {
+  try {
+    const query = refresh ? '?refresh=true' : ''
+    const response = await fetch(`/ocean/weather-field${query}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) return null
+    return (await response.json()) as WeatherFieldData
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
+}
+
+export async function loadPointWeather(
+  latitude: number,
+  longitude: number,
+  signal?: AbortSignal,
+): Promise<PointWeatherData | null> {
+  try {
+    const params = new URLSearchParams({
+      latitude: latitude.toFixed(4),
+      longitude: longitude.toFixed(4),
+    })
+    const response = await fetch(`/ocean/point?${params}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) return null
+    return (await response.json()) as PointWeatherData
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
+}
+
+export async function searchGlobalPorts(
+  query: string,
+  signal?: AbortSignal,
+): Promise<PortRecord[]> {
+  const trimmed = query.trim()
+  if (trimmed.length < 2) return []
+  const params = new URLSearchParams({
+    q: trimmed,
+    has_coordinates: 'true',
+    limit: '12',
+  })
+  const result = await requestLayer<PortRecord>(`/ports?${params}`, signal)
+  return result.kind === 'ready' ? result.records : []
+}
+
+export async function loadCountryPorts(
+  countryCode: string,
+  signal?: AbortSignal,
+): Promise<PortRecord[]> {
+  const params = new URLSearchParams({
+    country_code: countryCode.toUpperCase(),
+    has_coordinates: 'true',
+    limit: '25',
+  })
+  const result = await requestLayer<PortRecord>(`/ports?${params}`, signal)
+  return result.kind === 'ready' ? result.records : []
+}
+
+export async function refreshEarthquakesFeed(
+  feed: 'hour' | 'day' = 'day',
+  signal?: AbortSignal,
+): Promise<EarthquakeRefreshResult | null> {
+  try {
+    const response = await fetch(`/data/refresh/earthquakes?feed=${feed}`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) return null
+    return (await response.json()) as EarthquakeRefreshResult
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
+}
+
 async function requestLayer<T>(path: string, signal?: AbortSignal): Promise<LayerLoadState<T>> {
   try {
     const response = await fetch(path, { headers: { Accept: 'application/json' }, signal })

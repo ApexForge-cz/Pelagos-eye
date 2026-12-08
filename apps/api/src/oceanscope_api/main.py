@@ -9,12 +9,16 @@ from oceanscope_api import __version__
 from oceanscope_api.api.routes.data import router as data_router
 from oceanscope_api.api.routes.earthquakes import router as earthquakes_router
 from oceanscope_api.api.routes.health import router as health_router
+from oceanscope_api.api.routes.history import router as history_router
+from oceanscope_api.api.routes.intelligence import router as intelligence_router
 from oceanscope_api.api.routes.live_ais import router as live_ais_router
 from oceanscope_api.api.routes.ocean import router as ocean_router
 from oceanscope_api.api.routes.ports import router as ports_router
+from oceanscope_api.api.routes.risk import router as risk_router
 from oceanscope_api.api.routes.system import router as system_router
 from oceanscope_api.core.errors import install_exception_handlers
 from oceanscope_api.core.logging import CorrelationIdMiddleware, configure_logging
+from oceanscope_api.core.security import SecurityHeadersMiddleware
 from oceanscope_api.core.settings import Settings, get_settings
 from oceanscope_api.live_ais.gateway import LiveAisGateway
 from oceanscope_api.live_ais.worker import PelyrWorker
@@ -61,13 +65,14 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     )
     application.state.settings = selected_settings
     application.add_middleware(CorrelationIdMiddleware)
+    application.add_middleware(SecurityHeadersMiddleware)
 
     if selected_settings.cors_origin_list:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=selected_settings.cors_origin_list,
             allow_credentials=False,
-            allow_methods=["GET"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Content-Type", "X-Correlation-ID"],
         )
 
@@ -79,6 +84,9 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     application.include_router(data_router)
     application.include_router(system_router)
     application.include_router(live_ais_router)
+    application.include_router(history_router)
+    application.include_router(risk_router)
+    application.include_router(intelligence_router)
     return application
 
 

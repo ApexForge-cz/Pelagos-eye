@@ -17,9 +17,10 @@ from oceanscope_api.ports.download import HttpDownloader
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Import the official USGS past-hour feed.")
+    parser = argparse.ArgumentParser(description="Import an official USGS GeoJSON earthquake feed.")
     parser.add_argument("--code-revision", required=True)
     parser.add_argument("--data-directory", type=Path)
+    parser.add_argument("--feed", choices=("hour", "day"), default="hour")
     arguments = parser.parse_args()
     settings = get_settings()
     if settings.database_url is None:
@@ -31,7 +32,10 @@ def main() -> None:
                 session,
                 EarthquakeArtifactStore(arguments.data_directory or settings.data_directory),
                 code_revision=arguments.code_revision,
-            ).import_feed(UsgsEarthquakeProvider(downloader), UsgsEarthquakeParser())
+            ).import_feed(
+                UsgsEarthquakeProvider(downloader, feed=arguments.feed),
+                UsgsEarthquakeParser(),
+            )
     finally:
         engine.dispose()
     print(json.dumps(asdict(report), indent=2, sort_keys=True))

@@ -1,0 +1,844 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  BrainCircuit,
+  CheckCircle2,
+  Database,
+  History,
+  MapPin,
+  Pause,
+  Play,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  XCircle,
+} from 'lucide-react'
+
+import type {
+  GeofenceItem,
+  HistoryCorridorsData,
+  HistorySummaryData,
+  HistoryTracksData,
+  IngestionDiagnosticsData,
+  IntelligenceBriefData,
+  RegionPreset,
+  RiskIndicator,
+  RiskIndicatorsData,
+  RiskReviewStatus,
+} from '../api/analytics'
+import type { PlatformStatus } from '../api/status'
+import { AreaTrendChart } from './HudCharts'
+import { SourceCard } from './SourceCard'
+import { StateBadge } from './StateBadge'
+
+export function HistoryAnalyticsDrawer({
+  summary,
+  tracks,
+  corridors,
+  playbackIso,
+  onPlaybackChange,
+  onFocusCoordinate,
+  onClose,
+}: {
+  summary: HistorySummaryData | null
+  tracks: HistoryTracksData | null
+  corridors: HistoryCorridorsData | null
+  playbackIso: string | null
+  onPlaybackChange: (iso: string | null) => void
+  onFocusCoordinate: (longitude: number, latitude: number, label: string) => void
+  onClose: () => void
+}) {
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState<1 | 2 | 4>(1)
+  const [compareA, setCompareA] = useState(0)
+  const [compareB, setCompareB] = useState(1)
+
+  const timelineRange = useMemo(() => {
+    if (!summary) return null
+    const startMs = Date.parse(summary.coverage.earliest_at)
+    const endMs = Date.parse(summary.coverage.latest_at)
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null
+    return { startMs, endMs, spanMs: endMs - startMs }
+  }, [summary])
+
+  const currentMs = useMemo(() => {
+    if (!timelineRange) return 0
+    const parsed = playbackIso ? Date.parse(playbackIso) : NaN
+    return Number.isFinite(parsed) ? parsed : timelineRange.endMs
+  }, [playbackIso, timelineRange])
+
+  useEffect(() => {
+    if (!playing || !timelineRange) return
+    const timer = window.setInterval(() => {
+      const next = currentMs + speed * 30_000
+      if (next >= timelineRange.endMs) {
+        onPlaybackChange(new Date(timelineRange.startMs).toISOString())
+      } else {
+        onPlaybackChange(new Date(next).toISOString())
+      }
+    }, 650)
+    return () => window.clearInterval(timer)
+  }, [playing, speed, currentMs, timelineRange, onPlaybackChange])
+
+  if (!summary) {
+    return (
+      <section className="workspace-drawer" aria-label="历史航迹与流量分析">
+        <div className="drawer-header">
+          <h2>
+            <History size={16} /> 历史航迹与流量分析
+          </h2>
+          <button type="button" className="secondary-button" onClick={onClose}>
+            返回总览
+          </button>
+        </div>
+        <p className="record-state is-unavailable">
+          DATA UNAVAILABLE · 未读取到 NOAA MarineCadastre 历史归档
+        </p>
+      </section>
+    )
+  }
+
+  const bucketA = summary.buckets[compareA] ?? summary.buckets[0]
+  const bucketB = summary.buckets[compareB] ?? summary.buckets[summary.buckets.length - 1]
+  const bucketDelta = bucketA && bucketB ? bucketB.position_count - bucketA.position_count : null
+
+  return (
+    <section className="workspace-drawer" aria-label="历史航迹与流量分析">
+      <div className="drawer-header">
+        <div>
+          <h2>
+            <History size={16} /> 历史航迹回放与流量对比（美国水域）
+          </h2>
+          <p className="drawer-note">DERIVED · {summary.coverage.region} · 绝不宣称全球历史覆盖</p>
+        </div>
+        <div className="drawer-actions">
+          <StateBadge state={summary.provenance.source_state} />
+          <span className="content-pill">DERIVED</span>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              onFocusCoordinate(
+                (summary.coverage.min_longitude + summary.coverage.max_longitude) / 2,
+                (summary.coverage.min_latitude + summary.coverage.max_latitude) / 2,
+                '美湾历史归档',
+              )
+            }
+          >
+            定位美国墨西哥湾
+          </button>
+          <button type="button" className="secondary-button" onClick={onClose}>
+            返回总览
+          </button>
+        </div>
+      </div>
+
+      <div className="drawer-grid">
+        <div className="drawer-card">
+          <h3>时间轴回放控制（不插值未观测段）</h3>
+          {timelineRange && (
+            <div className="playback-bar">
+              <button
+                type="button"
+                className="primary-pill"
+                onClick={() => {
+                  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+                  setPlaying((v) => !v)
+                }}
+              >
+                {playing ? <Pause size={13} /> : <Play size={13} />}
+                <span>{playing ? '暂停' : '播放'}</span>
+              </button>
+              <div className="speed-group" role="group" aria-label="回放倍率">
+                {([1, 2, 4] as const).map((factor) => (
+                  <button
+                    key={factor}
+                    type="button"
+                    className={`mini-tab ${speed === factor ? 'is-active' : ''}`}
+                    onClick={() => setSpeed(factor)}
+                  >
+                    {factor}x
+                  </button>
+                ))}
+              </div>
+              <input
+                type="range"
+                min={timelineRange.startMs}
+                max={timelineRange.endMs}
+                step={15_000}
+                value={currentMs}
+                aria-label="历史回放时间滑块"
+                onChange={(e) => onPlaybackChange(new Date(Number(e.target.value)).toISOString())}
+              />
+              <span className="mono-time">{formatShortUtc(new Date(currentMs).toISOString())}</span>
+            </div>
+          )}
+          <div className="stat-strip">
+            <div>
+              <span>有效位置</span>
+              <strong>{summary.total_positions.toLocaleString()} 条</strong>
+            </div>
+            <div>
+              <span>去重船舶</span>
+              <strong>{summary.unique_vessels.toLocaleString()} 艘</strong>
+            </div>
+            <div>
+              <span>平均航速</span>
+              <strong>
+                {summary.mean_sog_knots !== null ? `${summary.mean_sog_knots} kt` : '—'}
+              </strong>
+            </div>
+            <div>
+              <span>SOG 缺失率</span>
+              <strong>
+                {summary.missing_sog_rate !== null
+                  ? `${(summary.missing_sog_rate * 100).toFixed(1)}%`
+                  : '—'}
+              </strong>
+            </div>
+          </div>
+          <AreaTrendChart
+            ariaLabel="历史 AIS 分桶位置数"
+            unit="条"
+            color="#b6a6eb"
+            points={summary.buckets.map((b) => ({
+              label: formatHourMin(b.bucket_start),
+              value: b.position_count,
+              secondary: `${b.unique_vessels} 艘`,
+            }))}
+          />
+          <p className="provenance-footnote">
+            口径：{summary.denominator_description} · 版本 {summary.provenance.data_version}
+          </p>
+        </div>
+
+        <div className="drawer-card">
+          <h3>时空对比模式（Compare Mode · DERIVED）</h3>
+          {summary.buckets.length >= 2 ? (
+            <>
+              <div className="compare-controls">
+                <label>
+                  <span>时间窗 A</span>
+                  <select value={compareA} onChange={(e) => setCompareA(Number(e.target.value))}>
+                    {summary.buckets.map((b, idx) => (
+                      <option key={b.bucket_start} value={idx}>
+                        {formatHourMin(b.bucket_start)} UTC ({b.position_count} 条)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>时间窗 B</span>
+                  <select value={compareB} onChange={(e) => setCompareB(Number(e.target.value))}>
+                    {summary.buckets.map((b, idx) => (
+                      <option key={b.bucket_start} value={idx}>
+                        {formatHourMin(b.bucket_start)} UTC ({b.position_count} 条)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="compare-grid">
+                <div className="compare-box">
+                  <span>窗口 A</span>
+                  <strong>{bucketA?.position_count ?? 0} 条</strong>
+                  <small>
+                    {bucketA?.unique_vessels ?? 0} 艘 · 均速 {bucketA?.mean_sog_knots ?? '—'} kt
+                  </small>
+                </div>
+                <div className="compare-box">
+                  <span>窗口 B</span>
+                  <strong>{bucketB?.position_count ?? 0} 条</strong>
+                  <small>
+                    {bucketB?.unique_vessels ?? 0} 艘 · 均速 {bucketB?.mean_sog_knots ?? '—'} kt
+                  </small>
+                </div>
+                <div className="compare-box is-delta">
+                  <span>变化量 B - A</span>
+                  <strong>
+                    {bucketDelta !== null ? `${bucketDelta >= 0 ? '+' : ''}${bucketDelta}` : '—'}
+                  </strong>
+                  <small>同源分桶直接差值</small>
+                </div>
+              </div>
+            </>
+          ) : (
+            <p className="record-state">当前时间窗不足两个分桶</p>
+          )}
+          <h3>高密度网格走廊（TOP 6 · {corridors?.grid_resolution_deg ?? 0.15}°）</h3>
+          <div className="compact-table">
+            {(corridors?.cells ?? []).slice(0, 6).map((cell, idx) => (
+              <button
+                key={cell.cell_id}
+                type="button"
+                className="compact-row"
+                onClick={() =>
+                  onFocusCoordinate(cell.center_longitude, cell.center_latitude, cell.cell_id)
+                }
+              >
+                <span className="rank-chip">{idx + 1}</span>
+                <span>
+                  {cell.center_latitude.toFixed(2)}°N, {cell.center_longitude.toFixed(2)}°E
+                </span>
+                <strong>{cell.position_count} 条</strong>
+                <small>{(cell.density_share * 100).toFixed(1)}%</small>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="drawer-card is-wide">
+          <h3>有界船舶分段轨迹（{tracks?.tracks.length ?? 0} 艘）</h3>
+          <p className="provenance-footnote">{tracks?.sampling_disclosure ?? ''}</p>
+          <div className="tracks-list">
+            {(tracks?.tracks ?? []).slice(0, 10).map((track) => {
+              const first = track.segments[0]?.[0]
+              return (
+                <button
+                  key={track.mmsi}
+                  type="button"
+                  className="track-row"
+                  onClick={() => {
+                    if (first) {
+                      onFocusCoordinate(
+                        first.longitude,
+                        first.latitude,
+                        track.vessel_name ?? `MMSI ${track.mmsi}`,
+                      )
+                    }
+                  }}
+                >
+                  <strong>{track.vessel_name ?? `MMSI ${track.mmsi}`}</strong>
+                  <span>MMSI {track.mmsi}</span>
+                  <span>{track.total_distance_nm.toFixed(2)} nm</span>
+                  <span>
+                    {track.point_count} 点 · {track.segment_count} 段 · {track.gap_count} 缺口
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+export function RiskCenterDrawer({
+  riskData,
+  geofences,
+  onReview,
+  onCreateGeofence,
+  onDeleteGeofence,
+  onFocusCoordinate,
+  onClose,
+}: {
+  riskData: RiskIndicatorsData | null
+  geofences: GeofenceItem[]
+  onReview: (indicator: RiskIndicator, status: RiskReviewStatus) => Promise<void>
+  onCreateGeofence: (payload: {
+    name: string
+    description?: string
+    min_longitude: number
+    min_latitude: number
+    max_longitude: number
+    max_latitude: number
+  }) => Promise<void>
+  onDeleteGeofence: (id: string) => Promise<void>
+  onFocusCoordinate: (longitude: number, latitude: number, label: string) => void
+  onClose: () => void
+}) {
+  const [ruleFilter, setRuleFilter] = useState<string>('all')
+  const [fenceName, setFenceName] = useState('美湾核心航道复核区')
+  const [minLon, setMinLon] = useState('-90.6')
+  const [minLat, setMinLat] = useState('28.5')
+  const [maxLon, setMaxLon] = useState('-89.2')
+  const [maxLat, setMaxLat] = useState('29.8')
+  const [submitting, setSubmitting] = useState(false)
+
+  const indicators = useMemo(() => {
+    const all = riskData?.indicators ?? []
+    return ruleFilter === 'all' ? all : all.filter((item) => item.rule_id === ruleFilter)
+  }, [riskData, ruleFilter])
+
+  const submitGeofence = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setSubmitting(true)
+    try {
+      await onCreateGeofence({
+        name: fenceName,
+        description: 'PostGIS WGS 84 有界地理围栏复核区',
+        min_longitude: Number(minLon),
+        min_latitude: Number(minLat),
+        max_longitude: Number(maxLon),
+        max_latitude: Number(maxLat),
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <section className="workspace-drawer" aria-label="风险规则与异常复核中心">
+      <div className="drawer-header">
+        <div>
+          <h2>
+            <AlertTriangle size={16} /> 风险与异常复核中心（{riskData?.engine_version ?? 'v1.0'}）
+          </h2>
+          <p className="drawer-note">
+            所有指标仅供人工复核，不构成意图认定、违规判断、碰撞预警或应急指挥结论。
+          </p>
+        </div>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          返回总览
+        </button>
+      </div>
+
+      <div className="filter-pills" role="group" aria-label="按规则筛选">
+        {[
+          { id: 'all', label: `全部 (${riskData?.total_indicators ?? 0})` },
+          { id: 'seismic_port_proximity', label: '地震邻近港口' },
+          { id: 'ais_high_speed_observation', label: '高航速观测' },
+          { id: 'ais_course_deviation', label: '航向突变' },
+          { id: 'ais_observation_gap', label: 'AIS观测间隔' },
+          { id: 'marine_wave_advisory', label: '海况模型提示' },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`mini-tab ${ruleFilter === item.id ? 'is-active' : ''}`}
+            onClick={() => setRuleFilter(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="drawer-grid">
+        <div className="drawer-card is-wide">
+          <h3>可解释规则指标队列（点击状态即时持久化到 PostGIS）</h3>
+          {indicators.length === 0 ? (
+            <p className="record-state">当前筛选条件下无待复核指标</p>
+          ) : (
+            <div className="risk-queue">
+              {indicators.slice(0, 18).map((item) => (
+                <article key={item.indicator_id} className={`risk-item is-${item.severity}`}>
+                  <div className="risk-item-head">
+                    <div className="risk-badges">
+                      <span className={`severity-pill is-${item.severity}`}>
+                        {item.severity.toUpperCase()}
+                      </span>
+                      <span className="content-pill">{item.content_label}</span>
+                      <StateBadge state={item.source_state} />
+                      <span className="rule-tag">
+                        {item.rule_id}@{item.rule_version}
+                      </span>
+                    </div>
+                    <span className={`review-pill is-${item.review_status}`}>
+                      {item.review_status}
+                    </span>
+                  </div>
+                  <h4>{item.title}</h4>
+                  <p>{item.summary}</p>
+                  <div className="risk-evidence">
+                    {Object.entries(item.evidence)
+                      .slice(0, 5)
+                      .map(([k, v]) => (
+                        <span key={k}>
+                          {k}: <strong>{String(v)}</strong>
+                        </span>
+                      ))}
+                  </div>
+                  <div className="risk-actions">
+                    <button
+                      type="button"
+                      className="mini-tab"
+                      onClick={() => onFocusCoordinate(item.longitude, item.latitude, item.title)}
+                    >
+                      <MapPin size={12} /> 定位地图
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-tab"
+                      onClick={() => void onReview(item, 'acknowledged')}
+                    >
+                      <CheckCircle2 size={12} /> 确认已阅
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-tab"
+                      onClick={() => void onReview(item, 'dismissed')}
+                    >
+                      <XCircle size={12} /> 归档忽略
+                    </button>
+                    {item.review_status !== 'open' && (
+                      <button
+                        type="button"
+                        className="mini-tab"
+                        onClick={() => void onReview(item, 'open')}
+                      >
+                        重新打开
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="drawer-card">
+          <h3>PostGIS 地理围栏管理（WGS 84 Geography）</h3>
+          <form className="geofence-form" onSubmit={(e) => void submitGeofence(e)}>
+            <label>
+              <span>围栏名称</span>
+              <input
+                value={fenceName}
+                onChange={(e) => setFenceName(e.target.value)}
+                required
+                maxLength={120}
+              />
+            </label>
+            <div className="bbox-inputs">
+              <label>
+                <span>西经</span>
+                <input value={minLon} onChange={(e) => setMinLon(e.target.value)} required />
+              </label>
+              <label>
+                <span>南纬</span>
+                <input value={minLat} onChange={(e) => setMinLat(e.target.value)} required />
+              </label>
+              <label>
+                <span>东经</span>
+                <input value={maxLon} onChange={(e) => setMaxLon(e.target.value)} required />
+              </label>
+              <label>
+                <span>北纬</span>
+                <input value={maxLat} onChange={(e) => setMaxLat(e.target.value)} required />
+              </label>
+            </div>
+            <button type="submit" className="primary-pill" disabled={submitting}>
+              <Plus size={13} /> {submitting ? '保存中…' : '创建围栏'}
+            </button>
+          </form>
+
+          <div className="geofence-list">
+            {geofences.length === 0 ? (
+              <p className="record-state">尚未创建自定义地理围栏</p>
+            ) : (
+              geofences.map((fence) => (
+                <div key={fence.id} className="geofence-row">
+                  <div>
+                    <strong>{fence.name}</strong>
+                    <small>
+                      [{fence.min_longitude.toFixed(1)}..{fence.max_longitude.toFixed(1)},{' '}
+                      {fence.min_latitude.toFixed(1)}..{fence.max_latitude.toFixed(1)}]
+                    </small>
+                    <small>
+                      历史位置 {fence.historical_ais_positions} 条 · 船舶{' '}
+                      {fence.historical_ais_vessels} 艘 · 公开港口 {fence.public_ports_inside} 个
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-danger"
+                    aria-label={`删除围栏 ${fence.name}`}
+                    onClick={() => void onDeleteGeofence(fence.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+export function IntelligenceDrawer({
+  presets,
+  brief,
+  loading,
+  onGenerate,
+  onFocusCoordinate,
+  onClose,
+}: {
+  presets: RegionPreset[]
+  brief: IntelligenceBriefData | null
+  loading: boolean
+  onGenerate: (
+    presetId: string,
+    topic: 'overview' | 'ports' | 'seismic' | 'history' | 'risk',
+  ) => Promise<void>
+  onFocusCoordinate: (longitude: number, latitude: number, label: string) => void
+  onClose: () => void
+}) {
+  const [presetId, setPresetId] = useState(presets[0]?.preset_id ?? 'us-gulf-ais')
+  const [topic, setTopic] = useState<'overview' | 'ports' | 'seismic' | 'history' | 'risk'>(
+    'overview',
+  )
+
+  return (
+    <section className="workspace-drawer" aria-label="证据驱动智能态势简报">
+      <div className="drawer-header">
+        <div>
+          <h2>
+            <BrainCircuit size={16} /> 证据驱动海事态势简报（Phase 8 · 零幻觉确定性汇编）
+          </h2>
+          <p className="drawer-note">
+            每条结论必须绑定可核验记录 ID 与时间戳；超出覆盖范围时明确拒答或标注 NO COVERAGE。
+          </p>
+        </div>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          返回总览
+        </button>
+      </div>
+
+      <div className="intel-toolbar">
+        <label>
+          <span>目标海域预设</span>
+          <select value={presetId} onChange={(e) => setPresetId(e.target.value)}>
+            {(presets.length > 0
+              ? presets
+              : [
+                  { preset_id: 'us-gulf-ais', name: 'U.S. Gulf (Historical AIS)' },
+                  { preset_id: 'gulf-of-finland', name: 'Gulf of Finland (Live AIS Pilot)' },
+                  { preset_id: 'east-asia', name: 'East Asia & Western Pacific' },
+                  { preset_id: 'global', name: 'Global Maritime Overview' },
+                ]
+            ).map((preset) => (
+              <option key={preset.preset_id} value={preset.preset_id}>
+                {preset.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>分析专题</span>
+          <select
+            value={topic}
+            onChange={(e) =>
+              setTopic(e.target.value as 'overview' | 'ports' | 'seismic' | 'history' | 'risk')
+            }
+          >
+            <option value="overview">综合海事态势</option>
+            <option value="ports">公开港口分布</option>
+            <option value="seismic">地震背景风险</option>
+            <option value="history">历史 AIS 流量</option>
+            <option value="risk">确定性风险规则</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          className="primary-pill"
+          disabled={loading}
+          onClick={() => void onGenerate(presetId, topic)}
+        >
+          <ShieldCheck size={14} /> {loading ? '汇编证据中…' : '生成证据简报'}
+        </button>
+      </div>
+
+      {brief ? (
+        <div className="drawer-grid">
+          <div className="drawer-card is-wide">
+            <div className="intel-head">
+              <strong>{brief.region_label}</strong>
+              <span className={`grounding-pill is-${brief.grounding_status}`}>
+                {brief.grounding_status}
+              </span>
+              <span className="content-pill">{brief.content_label}</span>
+              <small>{brief.algorithm_version}</small>
+            </div>
+            <p className="intel-summary">{brief.summary}</p>
+            {brief.refusal_or_caveat && <p className="caveat-banner">{brief.refusal_or_caveat}</p>}
+            <div className="findings-list">
+              {brief.findings.map((finding) => (
+                <article key={finding.finding_id} className="finding-card">
+                  <div className="finding-meta">
+                    <span className="content-pill">{finding.content_label}</span>
+                    <StateBadge state={finding.source_state} />
+                    <span>置信度：{finding.confidence}</span>
+                  </div>
+                  <p>{finding.statement}</p>
+                  {finding.evidence_refs.length > 0 && (
+                    <div className="evidence-chips">
+                      {finding.evidence_refs.map((ref) => (
+                        <button
+                          key={`${ref.entity_type}-${ref.entity_id}`}
+                          type="button"
+                          className="evidence-chip"
+                          onClick={() => {
+                            if (ref.longitude !== null && ref.latitude !== null) {
+                              onFocusCoordinate(ref.longitude, ref.latitude, ref.label)
+                            }
+                          }}
+                        >
+                          <MapPin size={11} /> {ref.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+            <p className="provenance-footnote">{brief.disclaimer}</p>
+          </div>
+
+          <div className="drawer-card">
+            <h3>Source Lens · 数据源覆盖矩阵</h3>
+            <div className="coverage-matrix">
+              {brief.coverage_matrix.map((entry) => (
+                <div key={entry.source_slug} className="coverage-row">
+                  <div>
+                    <strong>{entry.display_name}</strong>
+                    <small>{entry.note}</small>
+                  </div>
+                  <div className="coverage-tags">
+                    <StateBadge state={entry.source_state} />
+                    <span className="content-pill">{entry.coverage_status}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <p className="record-state">请选择海域与专题并点击“生成证据简报”</p>
+      )}
+    </section>
+  )
+}
+
+export function DataProvenanceDrawer({
+  status,
+  runs,
+  onClose,
+}: {
+  status: PlatformStatus | null
+  runs: IngestionDiagnosticsData | null
+  onClose: () => void
+}) {
+  return (
+    <section className="workspace-drawer" aria-label="数据溯源、采集诊断与系统健康">
+      <div className="drawer-header">
+        <div>
+          <h2>
+            <Database size={16} /> 数据源溯源、B3 采集诊断与系统健康
+          </h2>
+          <p className="drawer-note">
+            覆盖 PostGIS/Redis 实时连通性、官方来源新鲜度策略及有界采集任务诊断记录。
+          </p>
+        </div>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          返回总览
+        </button>
+      </div>
+
+      <div className="drawer-grid is-provenance-grid">
+        <div className="drawer-card">
+          <h3>平台基础设施状态</h3>
+          {status ? (
+            <div className="stat-strip">
+              <div>
+                <span>整体状态</span>
+                <strong>{status.system.overall_state}</strong>
+              </div>
+              <div>
+                <span>PostGIS</span>
+                <strong>{status.system.database.state}</strong>
+              </div>
+              <div>
+                <span>Redis</span>
+                <strong>{status.system.redis?.state ?? 'N/A'}</strong>
+              </div>
+              <div>
+                <span>检查时间</span>
+                <strong>{formatShortUtc(status.system.checked_at)}</strong>
+              </div>
+            </div>
+          ) : (
+            <p className="record-state is-unavailable">DATA UNAVAILABLE</p>
+          )}
+          <div className="source-cards-stack">
+            {status?.catalog.sources.map((src) => (
+              <SourceCard key={src.slug} source={src} />
+            ))}
+          </div>
+        </div>
+
+        <div className="drawer-card">
+          <h3>B3 采集运行诊断记录（共匹配 {runs?.total_matching ?? 0} 次）</h3>
+          {runs && runs.runs.length > 0 ? (
+            <div className="runs-table-wrap">
+              <table className="runs-table">
+                <thead>
+                  <tr>
+                    <th>数据源</th>
+                    <th>状态</th>
+                    <th>来源态</th>
+                    <th>版本</th>
+                    <th>接收 / 接受 / 拒绝</th>
+                    <th>接受率</th>
+                    <th>耗时</th>
+                    <th>开始时间 (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.runs.map((run) => (
+                    <tr key={run.run_id}>
+                      <td>{run.source_slug}</td>
+                      <td>{run.status}</td>
+                      <td>
+                        <StateBadge state={run.source_state} />
+                      </td>
+                      <td>{run.data_version ?? '—'}</td>
+                      <td>
+                        {run.records_received} / {run.records_accepted} / {run.records_rejected}
+                      </td>
+                      <td>
+                        {run.acceptance_rate !== null
+                          ? `${(run.acceptance_rate * 100).toFixed(1)}%`
+                          : '—'}
+                      </td>
+                      <td>{run.duration_seconds !== null ? `${run.duration_seconds}s` : '—'}</td>
+                      <td>{formatShortUtc(run.started_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="record-state">暂无可显示的采集运行诊断记录</p>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function formatHourMin(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+function formatShortUtc(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return `${new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  }).format(date)} UTC`
+}

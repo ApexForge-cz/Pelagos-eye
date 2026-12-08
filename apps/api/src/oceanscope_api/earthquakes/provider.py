@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from oceanscope_api.earthquakes.contracts import (
     EarthquakeSchemaError,
@@ -14,6 +14,11 @@ from oceanscope_api.ports.download import HttpDownloader
 from oceanscope_api.provenance.models import RedistributionStatus
 
 USGS_ALL_HOUR_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson"
+USGS_ALL_DAY_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
+USGS_FEED_URLS: dict[Literal["hour", "day"], str] = {
+    "hour": USGS_ALL_HOUR_URL,
+    "day": USGS_ALL_DAY_URL,
+}
 
 USGS_SOURCE = SourceDescriptor(
     slug="usgs-earthquakes",
@@ -30,11 +35,18 @@ USGS_SOURCE = SourceDescriptor(
 class UsgsEarthquakeProvider:
     source = USGS_SOURCE
 
-    def __init__(self, downloader: HttpDownloader) -> None:
+    def __init__(
+        self,
+        downloader: HttpDownloader,
+        *,
+        feed: Literal["hour", "day"] = "hour",
+    ) -> None:
         self._downloader = downloader
+        self._feed: Literal["hour", "day"] = feed
 
     def fetch(self) -> FetchedEarthquakeFeed:
-        response = self._downloader.get(USGS_ALL_HOUR_URL, max_bytes=16_000_000)
+        feed_url = USGS_FEED_URLS[self._feed]
+        response = self._downloader.get(feed_url, max_bytes=16_000_000)
         try:
             document = json.loads(response.content)
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -48,11 +60,12 @@ class UsgsEarthquakeProvider:
             raise EarthquakeSchemaError("USGS feed API version is missing")
 
         content_hash = hashlib.sha256(response.content).hexdigest()
+        version_prefix = "day:generated" if self._feed == "day" else "generated"
         return FetchedEarthquakeFeed(
             source=self.source,
-            data_version=f"generated:{generated_ms}:sha256:{content_hash[:16]}",
+            data_version=f"{version_prefix}:{generated_ms}:sha256:{content_hash[:16]}",
             schema_version=f"usgs-geojson-api:{api_version.strip()}",
-            source_url=USGS_ALL_HOUR_URL,
+            source_url=feed_url,
             content=response.content,
             checksum_sha256=content_hash,
             generated_at=datetime.fromtimestamp(generated_ms / 1000, tz=UTC),

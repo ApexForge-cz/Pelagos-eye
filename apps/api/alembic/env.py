@@ -10,6 +10,7 @@ from oceanscope_api.history import models as history_models  # noqa: F401
 from oceanscope_api.ocean import models as ocean_models  # noqa: F401
 from oceanscope_api.ports import models as port_models  # noqa: F401
 from oceanscope_api.provenance import models as provenance_models  # noqa: F401
+from oceanscope_api.risk import models as risk_models  # noqa: F401
 
 config = context.config
 

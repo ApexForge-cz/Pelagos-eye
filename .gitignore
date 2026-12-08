@@ -61,6 +61,7 @@ redis-data/
 logs/
 tmp/
 .cache/
+.oceanscope-runtime/
 
 # Editors and operating systems
 .idea/

@@ -1,39 +1,81 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
+  AlertTriangle,
   Anchor,
-  ChevronDown,
-  CircleAlert,
+  BrainCircuit,
   Clock3,
-  Database,
-  Globe2,
-  Layers3,
-  LocateFixed,
-  MapPinned,
+  CloudDownload,
+  History,
+  MapPin,
   RefreshCw,
   Search,
-  ShipWheel,
-  SlidersHorizontal,
-  Waves,
+  Ship,
+  Wind,
 } from 'lucide-react'
 
-import { loadPlatformStatus, type PlatformStatus } from './api/status'
 import {
-  loadMarineForecast,
-  loadSpatialSnapshot,
-  type EarthquakeRecord,
-  type LayerLoadState,
-  type MarineForecastRecord,
-  type PortRecord,
-  type SpatialSnapshot,
-  type ViewportBounds,
-} from './api/spatial'
+  createGeofence,
+  deleteGeofence,
+  loadGeofences,
+  loadHistoryCorridors,
+  loadHistorySummary,
+  loadHistoryTracks,
+  loadIngestionRuns,
+  loadIntelligencePresets,
+  loadPortSummary,
+  loadRiskIndicators,
+  requestIntelligenceBrief,
+  updateRiskReview,
+  type GeofenceItem,
+  type HistoryCorridorsData,
+  type HistorySummaryData,
+  type HistoryTracksData,
+  type IngestionDiagnosticsData,
+  type IntelligenceBriefData,
+  type PortSummaryData,
+  type RegionPreset,
+  type RiskIndicator,
+  type RiskIndicatorsData,
+  type RiskReviewStatus,
+} from './api/analytics'
 import type { LiveAisPosition } from './api/liveAis'
 import { openLiveAisSocket } from './api/liveAisSocket'
 import { createInitialLiveAisState, reduceLiveAisEvent } from './api/liveAisState'
+import {
+  loadCountryPorts,
+  loadGlobalWeatherGrid,
+  loadMarineForecast,
+  loadPointWeather,
+  loadSpatialSnapshot,
+  loadWeatherField,
+  refreshEarthquakesFeed,
+  searchGlobalPorts,
+  type EarthquakeRecord,
+  type GlobalWeatherGridData,
+  type LayerLoadState,
+  type MarineForecastRecord,
+  type PointWeatherData,
+  type PortRecord,
+  type SpatialSnapshot,
+  type ViewportBounds,
+  type WeatherFieldData,
+} from './api/spatial'
+import { loadPlatformStatus, type PlatformStatus } from './api/status'
+import type { CameraTarget, EarthLayerMode } from './components/GlobeWorkspace'
+import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './components/HudCharts'
+import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
 import { LiveAisVesselInspector } from './components/LiveAisVesselInspector'
 import type { MapSelection } from './components/MapWorkspace'
-import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
+import { OceanScopeLogo } from './components/OceanScopeLogo'
+import { OverviewMinimap } from './components/OverviewMinimap'
+import { StateBadge } from './components/StateBadge'
+import {
+  DataProvenanceDrawer,
+  HistoryAnalyticsDrawer,
+  IntelligenceDrawer,
+  RiskCenterDrawer,
+} from './components/WorkspaceDrawers'
 
 const MapWorkspace = lazy(async () => {
   const module = await import('./components/MapWorkspace')
@@ -46,6 +88,10 @@ const GlobeWorkspace = lazy(async () => {
 })
 
 type SpatialMode = '3d' | '2d'
+type ActiveView = 'overview' | 'history' | 'risk' | 'intelligence' | 'data'
+type TrendTab = 'weather' | 'history' | 'seismic'
+type RankTab = 'viewport' | 'weather' | 'seismic' | 'countries'
+type ToastTone = 'default' | 'teal' | 'coral' | 'emerald'
 
 type PlatformView =
   | { kind: 'loading' }
@@ -53,22 +99,90 @@ type PlatformView =
   | { kind: 'error'; message: string }
 
 export function App() {
+  const [activeView, setActiveView] = useState<ActiveView>('overview')
+  const [minimalMode, setMinimalMode] = useState(false)
+  const [trendTab, setTrendTab] = useState<TrendTab>('weather')
+  const [rankTab, setRankTab] = useState<RankTab>('viewport')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [globalSearchResults, setGlobalSearchResults] = useState<PortRecord[]>([])
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [countryFocusPorts, setCountryFocusPorts] = useState<{
+    code: string
+    records: PortRecord[]
+  } | null>(null)
+  const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null)
+  const [clockText, setClockText] = useState(() => formatFullUtc(new Date()))
+  const [actionToast, setActionToast] = useState<{ text: string; tone: ToastTone } | null>(null)
+
   const [liveAis, setLiveAis] = useState(createInitialLiveAisState)
   const [liveAisTransportConnected, setLiveAisTransportConnected] = useState(false)
   const [liveAisTransportIssue, setLiveAisTransportIssue] = useState<string | null>(null)
   const [selectedLiveAisMmsi, setSelectedLiveAisMmsi] = useState<string | null>(null)
+
   const [platform, setPlatform] = useState<PlatformView>({ kind: 'loading' })
   const [refreshKey, setRefreshKey] = useState(0)
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true)
+  const [syncingFeeds, setSyncingFeeds] = useState(false)
   const [bounds, setBounds] = useState<ViewportBounds | null>(null)
   const [spatial, setSpatial] = useState<SpatialSnapshot | null>(null)
   const [spatialLoading, setSpatialLoading] = useState(false)
   const [selected, setSelected] = useState<MapSelection | null>(null)
   const [marine, setMarine] = useState<LayerLoadState<MarineForecastRecord> | null>(null)
+  const [pointWeather, setPointWeather] = useState<PointWeatherData | null>(null)
+  const [pointWeatherLoading, setPointWeatherLoading] = useState(false)
+  const [weatherField, setWeatherField] = useState<WeatherFieldData | null>(null)
+  const [globalGrid, setGlobalGrid] = useState<GlobalWeatherGridData | null>(null)
+  const [earthMode, setEarthMode] = useState<EarthLayerMode>('satellite')
+
+  // Interactive Spatial Layers
   const [portsVisible, setPortsVisible] = useState(true)
   const [earthquakesVisible, setEarthquakesVisible] = useState(true)
+  const [weatherVisible, setWeatherVisible] = useState(true)
+  const [vesselsVisible, setVesselsVisible] = useState(true)
   const [inspectMarine, setInspectMarine] = useState(false)
   const [spatialMode, setSpatialMode] = useState<SpatialMode>(initialSpatialMode)
   const [rendererNotice, setRendererNotice] = useState<string | null>(null)
+
+  // Phase 4/5/6/8/B3 real backend analytical states
+  const [portSummary, setPortSummary] = useState<PortSummaryData | null>(null)
+  const [ingestionRuns, setIngestionRuns] = useState<IngestionDiagnosticsData | null>(null)
+  const [historySummary, setHistorySummary] = useState<HistorySummaryData | null>(null)
+  const [historyTracks, setHistoryTracks] = useState<HistoryTracksData | null>(null)
+  const [historyCorridors, setHistoryCorridors] = useState<HistoryCorridorsData | null>(null)
+  const [playbackIso, setPlaybackIso] = useState<string | null>(null)
+  const [riskData, setRiskData] = useState<RiskIndicatorsData | null>(null)
+  const [geofences, setGeofences] = useState<GeofenceItem[]>([])
+  const [intelPresets, setIntelPresets] = useState<RegionPreset[]>([])
+  const [intelBrief, setIntelBrief] = useState<IntelligenceBriefData | null>(null)
+  const [intelLoading, setIntelLoading] = useState(false)
+
+  const notify = useCallback((text: string, tone: ToastTone = 'default') => {
+    setActionToast({ text, tone })
+  }, [])
+
+  useEffect(() => {
+    if (!actionToast) return
+    const id = window.setTimeout(() => setActionToast(null), 3400)
+    return () => window.clearTimeout(id)
+  }, [actionToast])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockText(formatFullUtc(new Date())), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const focusCoordinate = useCallback(
+    (
+      longitude: number,
+      latitude: number,
+      label: string,
+      distance = 2.45,
+      preserveDistance = false,
+    ) => {
+      setCameraTarget({ longitude, latitude, label, distance, preserveDistance, nonce: Date.now() })
+    },
+    [],
+  )
 
   const refresh = useCallback(() => {
     setLiveAis(createInitialLiveAisState())
@@ -79,32 +193,130 @@ export function App() {
     setSelected(null)
     setSelectedLiveAisMmsi(null)
     setMarine(null)
+    setPointWeather(null)
+    setCountryFocusPorts(null)
     setRefreshKey((value) => value + 1)
-  }, [])
+    notify('正在重新加载全部实时与数据库源…', 'default')
+  }, [notify])
 
-  const selectMapItem = useCallback((selection: MapSelection) => {
-    setMarine(null)
-    setSelectedLiveAisMmsi(null)
-    setSelected(selection)
-  }, [])
+  const syncOfficialFeeds = useCallback(async () => {
+    if (syncingFeeds) return
+    setSyncingFeeds(true)
+    notify('正在向 USGS 地震局与 Open-Meteo 拉取最新官方数据…', 'teal')
+    try {
+      const [eqReport, freshWeather, freshGlobal] = await Promise.all([
+        refreshEarthquakesFeed('day'),
+        loadWeatherField(true),
+        loadGlobalWeatherGrid(true),
+      ])
+      if (freshWeather && Array.isArray(freshWeather.stations)) {
+        setWeatherField(freshWeather)
+      }
+      if (freshGlobal && Array.isArray(freshGlobal.cells)) {
+        setGlobalGrid(freshGlobal)
+      }
+      setRefreshKey((value) => value + 1)
+      if (eqReport && freshWeather) {
+        notify(
+          `官源同步成功：USGS 24h 地震 ${eqReport.records_accepted} 条 · 全球气象网格 ${freshGlobal?.cells.length ?? 0} 点`,
+          'emerald',
+        )
+      } else if (eqReport) {
+        notify(`USGS 地震已更新 (${eqReport.records_accepted} 条)，气象风场暂不可用`, 'default')
+      } else if (freshWeather) {
+        notify(`海洋风场已刷新 (${freshWeather.stations.length} 航道)，USGS 刷新失败`, 'default')
+      } else {
+        notify('官方源同步失败（网络或上游暂不可达，未填充假数据）', 'coral')
+      }
+    } finally {
+      setSyncingFeeds(false)
+    }
+  }, [notify, syncingFeeds])
 
-  const selectLiveAisPosition = useCallback((position: LiveAisPosition) => {
-    setMarine(null)
-    setSelected(null)
-    setSelectedLiveAisMmsi(position.mmsi)
-    setSpatialMode('2d')
-  }, [])
+  const selectMapItem = useCallback(
+    (selection: MapSelection) => {
+      setMarine(null)
+      setPointWeather(null)
+      setPointWeatherLoading(selection.kind === 'coordinate' || selection.kind === 'weather')
+      setSelectedLiveAisMmsi(null)
+      setSelected(selection)
+      if (
+        selection.kind === 'port' &&
+        selection.record.longitude !== null &&
+        selection.record.latitude !== null
+      ) {
+        focusCoordinate(
+          selection.record.longitude,
+          selection.record.latitude,
+          selection.record.name,
+          2.45,
+          true,
+        )
+        notify(
+          `已选中港口：${selection.record.name} (${selection.record.un_locode ?? selection.record.country_code})`,
+        )
+      } else if (selection.kind === 'earthquake') {
+        focusCoordinate(
+          selection.record.longitude,
+          selection.record.latitude,
+          selection.record.place ?? selection.record.event_id,
+          2.45,
+          true,
+        )
+        notify(
+          `地震事件 M${selection.record.magnitude?.toFixed(1) ?? '—'} · ${selection.record.place ?? selection.record.event_id}`,
+          'coral',
+        )
+      } else if (selection.kind === 'weather') {
+        focusCoordinate(
+          selection.station.longitude,
+          selection.station.latitude,
+          selection.station.name,
+          2.45,
+          true,
+        )
+        setTrendTab('weather')
+        notify(
+          `${selection.station.name} 实时风场 ${selection.station.wind_speed_kn?.toFixed(1) ?? '—'} kt · 浪高 ${selection.station.wave_height_m?.toFixed(2) ?? '—'} m`,
+          'teal',
+        )
+      } else if (selection.kind === 'coordinate') {
+        notify(
+          `正在查询 ${selection.latitude.toFixed(2)}°, ${selection.longitude.toFixed(2)}° 的 Open-Meteo 气象海况…`,
+          'teal',
+        )
+      }
+    },
+    [focusCoordinate, notify],
+  )
 
-  const selectSpatialMode = useCallback((mode: SpatialMode) => {
-    setRendererNotice(null)
-    setSpatialMode(mode)
-  }, [])
+  const selectLiveAisPosition = useCallback(
+    (position: LiveAisPosition) => {
+      setMarine(null)
+      setPointWeather(null)
+      setSelected(null)
+      setSelectedLiveAisMmsi(position.mmsi)
+      setSpatialMode('2d')
+      notify(`已选中实时船舶 MMSI ${position.mmsi}（可点击“定位船舶 / 跟随船舶”）`, 'emerald')
+    },
+    [notify],
+  )
+
+  const selectSpatialMode = useCallback(
+    (mode: SpatialMode) => {
+      setRendererNotice(null)
+      setSpatialMode(mode)
+      notify(mode === '3d' ? '已切换至 3D 全球数字地球视图' : '已切换至 2D MapLibre 海图视图')
+    },
+    [notify],
+  )
 
   const fallBackTo2d = useCallback(() => {
     setRendererNotice('3D WEBGL 不可用，已切换到 2D 地图')
     setSpatialMode('2d')
   }, [])
 
+  // Live AIS same-origin WebSocket
   useEffect(() => {
     const controller = new AbortController()
     let socket: ReturnType<typeof openLiveAisSocket> | null = null
@@ -130,6 +342,7 @@ export function App() {
     }
   }, [refreshKey])
 
+  // Platform status + Phase 4/5/6/8/B3 analytical summaries + Open-Meteo global wind/wave vector field
   useEffect(() => {
     const controller = new AbortController()
     void loadPlatformStatus(controller.signal)
@@ -142,540 +355,1617 @@ export function App() {
           })
         }
       })
+
+    void Promise.all([
+      loadPortSummary(controller.signal),
+      loadIngestionRuns(controller.signal, 25),
+      loadHistorySummary(2, controller.signal),
+      loadHistoryTracks(18, controller.signal),
+      loadHistoryCorridors(0.15, controller.signal),
+      loadRiskIndicators(controller.signal),
+      loadGeofences(controller.signal),
+      loadIntelligencePresets(controller.signal),
+      loadWeatherField(false, controller.signal),
+      loadGlobalWeatherGrid(false, controller.signal),
+    ])
+      .then(([pSum, runs, hSum, hTracks, hCorr, risks, fences, presets, wField, gGrid]) => {
+        if (controller.signal.aborted) return
+        setPortSummary(pSum)
+        setIngestionRuns(runs)
+        setHistorySummary(hSum)
+        setHistoryTracks(hTracks)
+        setHistoryCorridors(hCorr)
+        if (hSum?.coverage.latest_at) setPlaybackIso(hSum.coverage.latest_at)
+        setRiskData(risks)
+        setGeofences(fences ?? [])
+        setIntelPresets(presets ?? [])
+        setWeatherField(wField && Array.isArray(wField.stations) ? wField : null)
+        setGlobalGrid(gGrid && Array.isArray(gGrid.cells) ? gGrid : null)
+      })
+      .catch(() => {
+        // Optional analytical feeds degrade cleanly to DATA UNAVAILABLE.
+      })
+
     return () => controller.abort()
   }, [refreshKey])
 
+  // Polite visibility-aware live auto-refresh scheduler:
+  // - Live AIS updates continuously via WebSocket
+  // - Status, risk indicators & viewport earthquakes poll every 2 min
+  // - USGS official 24h feed syncs every 5 min (keeps USGS LIVE without expiring)
+  // - Open-Meteo global ocean currents / wind / temperature grid refreshes every 10 min
+  useEffect(() => {
+    if (!autoRefreshEnabled) return
+    let tickCount = 0
+    const intervalId = window.setInterval(() => {
+      if (document.hidden) return
+      tickCount += 1
+
+      // Every 2 min: silent platform status, risk indicators, and viewport snapshot update
+      void loadPlatformStatus()
+        .then((status) => setPlatform({ kind: 'ready', status }))
+        .catch(() => {})
+      void loadRiskIndicators()
+        .then((risks) => {
+          if (risks) setRiskData(risks)
+        })
+        .catch(() => {})
+      if (bounds) {
+        void loadSpatialSnapshot(bounds)
+          .then((snapshot) => setSpatial(snapshot))
+          .catch(() => {})
+      }
+
+      // Every 4 min (tick 2, 4, 6...): pull fresh official USGS 24h feed so earthquakes stay LIVE
+      if (tickCount % 2 === 0) {
+        void refreshEarthquakesFeed('day').catch(() => {})
+      }
+
+      // Every 10 min (tick 5, 10, 15...): refresh global Open-Meteo ocean currents, wind & temp grid
+      if (tickCount % 5 === 0) {
+        void Promise.all([loadWeatherField(true), loadGlobalWeatherGrid(true)])
+          .then(([wField, gGrid]) => {
+            if (wField && Array.isArray(wField.stations)) setWeatherField(wField)
+            if (gGrid && Array.isArray(gGrid.cells)) setGlobalGrid(gGrid)
+          })
+          .catch(() => {})
+      }
+    }, 120_000)
+
+    return () => window.clearInterval(intervalId)
+  }, [autoRefreshEnabled, bounds])
+
+  // Bounded spatial viewport snapshot (ports + earthquakes)
   useEffect(() => {
     if (!bounds) return
     const controller = new AbortController()
+    let active = true
     const timer = window.setTimeout(() => {
       setSpatialLoading(true)
       void loadSpatialSnapshot(bounds, controller.signal)
-        .then(setSpatial)
-        .catch((error: unknown) => {
-          if (error instanceof DOMException && error.name === 'AbortError') return
-          setSpatial({
-            requestedAt: new Date().toISOString(),
-            ports: { kind: 'unavailable', message: '空间数据请求失败' },
-            earthquakes: { kind: 'unavailable', message: '空间数据请求失败' },
-          })
+        .then((snapshot) => {
+          if (active) setSpatial(snapshot)
         })
-        .finally(() => setSpatialLoading(false))
-    }, 300)
+        .catch(() => {
+          // Aborted viewport requests are replaced by the latest bounds.
+        })
+        .finally(() => {
+          if (active) setSpatialLoading(false)
+        })
+    }, 140)
     return () => {
+      active = false
       window.clearTimeout(timer)
       controller.abort()
     }
   }, [bounds, refreshKey])
 
+  // Debounced full-catalog backend port search (queries all 17,600+ ports!)
   useEffect(() => {
-    if (selected?.kind !== 'coordinate') {
-      return
-    }
+    const trimmed = searchTerm.trim()
+    if (trimmed.length < 2) return
     const controller = new AbortController()
-    void loadMarineForecast(selected.latitude, selected.longitude, controller.signal)
-      .then(setMarine)
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return
-        setMarine({ kind: 'unavailable', message: '海洋预报请求失败' })
+    const timer = window.setTimeout(() => {
+      void searchGlobalPorts(trimmed, controller.signal)
+        .then((records) => {
+          if (!controller.signal.aborted) setGlobalSearchResults(records)
+        })
+        .catch(() => {
+          // Aborted search request
+        })
+    }, 220)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [searchTerm])
+
+  // Coordinate OR Weather Station Open-Meteo 24h forecast lookup
+  useEffect(() => {
+    if (!selected || (selected.kind !== 'coordinate' && selected.kind !== 'weather')) return
+    const lat = selected.kind === 'weather' ? selected.station.latitude : selected.latitude
+    const lon = selected.kind === 'weather' ? selected.station.longitude : selected.longitude
+    const controller = new AbortController()
+    void Promise.all([
+      selected.kind === 'coordinate' ? loadMarineForecast(lat, lon, controller.signal) : null,
+      loadPointWeather(lat, lon, controller.signal),
+    ])
+      .then(([storedMarine, livePoint]) => {
+        if (controller.signal.aborted) return
+        if (storedMarine) setMarine(storedMarine)
+        const validPoint = livePoint && Array.isArray(livePoint.hours) ? livePoint : null
+        setPointWeather(validPoint)
+        if (validPoint && validPoint.hours.length > 0) {
+          setTrendTab('weather')
+        }
+      })
+      .catch(() => {
+        // Ignore superseded clicks.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPointWeatherLoading(false)
       })
     return () => controller.abort()
   }, [selected])
 
-  const ports = spatial?.ports.kind === 'ready' ? spatial.ports.records : []
-  const earthquakes = spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.records : []
-  const spatialTotal =
-    (spatial?.ports.kind === 'ready' ? spatial.ports.total : 0) +
-    (spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.total : 0)
-  const spatialLoaded = ports.length + earthquakes.length
-  const sourceState = platform.kind === 'ready' ? platform.status.system.overall_state : 'DEGRADED'
+  const ports = useMemo(() => {
+    if (countryFocusPorts) return countryFocusPorts.records
+    return spatial?.ports.kind === 'ready' ? spatial.ports.records : []
+  }, [countryFocusPorts, spatial])
+
+  const earthquakes = useMemo(
+    () => (spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.records : []),
+    [spatial],
+  )
+
+  const weatherStations = useMemo(() => weatherField?.stations ?? [], [weatherField])
+
+  const filteredPorts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase()
+    if (!q) return ports
+    if (globalSearchResults.length > 0) return globalSearchResults
+    return ports.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.un_locode?.toLowerCase().includes(q) ?? false) ||
+        p.country_code.toLowerCase().includes(q),
+    )
+  }, [ports, searchTerm, globalSearchResults])
+
+  const filteredEarthquakes = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase()
+    if (!q) return earthquakes
+    return earthquakes.filter(
+      (e) => (e.place?.toLowerCase().includes(q) ?? false) || e.event_id.toLowerCase().includes(q),
+    )
+  }, [earthquakes, searchTerm])
+
+  const liveVesselsList = useMemo(() => Object.values(liveAis.positions), [liveAis.positions])
+  const liveAisUsable =
+    liveAisTransportConnected &&
+    !liveAis.requiresSnapshot &&
+    liveAis.status?.availability === 'AVAILABLE' &&
+    liveAis.status.coverage.state === 'COVERED'
+
+  const handleSelectCountryTop = useCallback(
+    async (countryCode: string) => {
+      notify(`正在检索 ${countryCode} 公开港口并定位…`)
+      const records = await loadCountryPorts(countryCode)
+      if (records.length === 0) {
+        notify(`${countryCode} 暂无可定位的公开港口坐标`, 'coral')
+        return
+      }
+      setCountryFocusPorts({ code: countryCode, records })
+      setPortsVisible(true)
+      setRankTab('viewport')
+      const first = records.find((r) => r.longitude !== null && r.latitude !== null)
+      if (first && first.longitude !== null && first.latitude !== null) {
+        focusCoordinate(first.longitude, first.latitude, `${countryCode} · ${first.name}`, 2.3)
+        setSelected({ kind: 'port', record: first })
+      }
+      notify(
+        `已载入 ${countryCode} 港口 ${records.length} 处（点击“清除筛选”恢复全球视口）`,
+        'emerald',
+      )
+    },
+    [focusCoordinate, notify],
+  )
+
+  const handleReviewRisk = useCallback(
+    async (indicator: RiskIndicator, status: RiskReviewStatus) => {
+      const ok = await updateRiskReview(indicator.indicator_id, {
+        rule_id: indicator.rule_id,
+        review_status: status,
+        reviewed_by: 'analyst',
+      })
+      if (ok) {
+        const refreshed = await loadRiskIndicators()
+        if (refreshed) setRiskData(refreshed)
+        notify(`已更新复核状态：${status}`, 'emerald')
+      }
+    },
+    [notify],
+  )
+
+  const handleCreateGeofence = useCallback(
+    async (payload: {
+      name: string
+      description?: string
+      min_longitude: number
+      min_latitude: number
+      max_longitude: number
+      max_latitude: number
+    }) => {
+      const created = await createGeofence(payload)
+      if (created) {
+        setGeofences((prev) => [created, ...prev])
+        notify(`已创建 PostGIS 电子围栏：${created.name}`, 'emerald')
+      }
+    },
+    [notify],
+  )
+
+  const handleDeleteGeofence = useCallback(
+    async (id: string) => {
+      const ok = await deleteGeofence(id)
+      if (ok) {
+        setGeofences((prev) => prev.filter((item) => item.id !== id))
+        notify('已删除电子围栏')
+      }
+    },
+    [notify],
+  )
+
+  const handleGenerateBrief = useCallback(
+    async (presetId: string, topic: 'overview' | 'ports' | 'seismic' | 'history' | 'risk') => {
+      setIntelLoading(true)
+      try {
+        const brief = await requestIntelligenceBrief({ preset_id: presetId, topic })
+        setIntelBrief(brief)
+      } finally {
+        setIntelLoading(false)
+      }
+    },
+    [],
+  )
+
+  // Derived HUD metrics (strictly computed from real API responses; null -> '—')
+  const sourcesList = platform.kind === 'ready' ? platform.status.catalog.sources : []
+  const availableSourcesCount = sourcesList.filter((s) => s.has_usable_data).length
+  const sourceAvailPct =
+    sourcesList.length > 0 ? (availableSourcesCount / sourcesList.length) * 100 : null
+  const geocodePct =
+    portSummary && portSummary.total_ports > 0
+      ? (portSummary.geocoded_ports / portSummary.total_ports) * 100
+      : null
+  const acceptancePct = useMemo(() => {
+    if (!ingestionRuns || ingestionRuns.runs.length === 0) return null
+    const valid = ingestionRuns.runs.filter((r) => r.acceptance_rate !== null)
+    if (valid.length === 0) return null
+    const avg = valid.reduce((sum, r) => sum + (r.acceptance_rate ?? 0), 0) / valid.length
+    return avg * 100
+  }, [ingestionRuns])
+  const riskReviewPct = useMemo(() => {
+    if (!riskData || riskData.total_indicators === 0) return null
+    const reviewed =
+      (riskData.counts_by_review_status.acknowledged ?? 0) +
+      (riskData.counts_by_review_status.dismissed ?? 0)
+    return (reviewed / riskData.total_indicators) * 100
+  }, [riskData])
+
+  const strongestEarthquake = useMemo(
+    () =>
+      [...earthquakes]
+        .filter((e) => e.magnitude !== null)
+        .sort((a, b) => (b.magnitude ?? 0) - (a.magnitude ?? 0))[0] ?? null,
+    [earthquakes],
+  )
+
+  const maxWindStation = useMemo(
+    () =>
+      [...weatherStations]
+        .filter((s) => s.wind_speed_kn !== null)
+        .sort((a, b) => (b.wind_speed_kn ?? 0) - (a.wind_speed_kn ?? 0))[0] ?? null,
+    [weatherStations],
+  )
+
+  const donutSegments = useMemo(() => {
+    const portCount =
+      portSummary?.total_ports ?? (spatial?.ports.kind === 'ready' ? spatial.ports.total : 0)
+    const histCount = historySummary?.total_positions ?? 0
+    const eqCount = spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.total : 0
+    const liveCount = liveAisUsable ? liveVesselsList.length : 0
+    return [
+      {
+        id: 'ports',
+        label: '公开港口',
+        value: portCount,
+        color: '#38bdf8',
+        stateLabel: portSummary?.provenance.source_state ?? 'OFFLINE',
+        detail: portCount > 0 ? `${portCount.toLocaleString()} 条` : 'OFFLINE',
+        onClick: () => {
+          setPortsVisible(true)
+          setRankTab('countries')
+          notify('已切换至全球港口国家 TOP5（点击国家可直接飞掠定位）')
+        },
+      },
+      {
+        id: 'history',
+        label: '历史 AIS',
+        value: histCount,
+        color: '#f59e0b',
+        stateLabel: historySummary?.provenance.source_state ?? 'OFFLINE',
+        detail: histCount > 0 ? `${histCount.toLocaleString()} 条` : 'OFFLINE',
+        onClick: () => {
+          focusCoordinate(-90.0, 29.0, '美湾历史 AIS', 2.15)
+          setActiveView('history')
+        },
+      },
+      {
+        id: 'quakes',
+        label: 'USGS 地震',
+        value: eqCount,
+        color: '#f43f5e',
+        stateLabel: spatial?.earthquakes.kind === 'ready' ? 'LIVE' : 'OFFLINE',
+        detail: spatial?.earthquakes.kind === 'ready' ? `${eqCount} 次` : 'OFFLINE',
+        onClick: () => {
+          setEarthquakesVisible(true)
+          setRankTab('seismic')
+          setTrendTab('seismic')
+          if (strongestEarthquake) {
+            selectMapItem({ kind: 'earthquake', record: strongestEarthquake })
+          } else {
+            notify('当前地震源暂未拉取，点击右上角“同步官源”立即拉取 USGS 24h 地震', 'coral')
+          }
+        },
+      },
+      {
+        id: 'live',
+        label: '实时 AIS',
+        value: liveCount,
+        color: '#34d399',
+        stateLabel: liveAisUsable ? (liveAis.status?.source_state ?? 'LIVE') : 'OFFLINE',
+        detail: liveAisUsable ? `${liveCount} 艘` : 'OFFLINE',
+        onClick: () => {
+          setVesselsVisible(true)
+          focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.05)
+          notify('已定位芬兰湾 Pelyr Live AIS 实时船舶区', 'emerald')
+        },
+      },
+    ]
+  }, [
+    portSummary,
+    spatial,
+    historySummary,
+    liveAisUsable,
+    liveVesselsList.length,
+    liveAis.status,
+    strongestEarthquake,
+    focusCoordinate,
+    selectMapItem,
+    notify,
+  ])
+
+  const totalIndexedRecords = donutSegments.reduce((s, item) => s + item.value, 0)
+
+  const trendSeries = useMemo(() => {
+    if (trendTab === 'weather') {
+      if (pointWeather && pointWeather.hours.length > 0) {
+        return {
+          unit: 'kt',
+          color: '#2dd4bf',
+          label: `MODEL DATA · 选中点 24h 实时风速 (${pointWeather.requested_latitude.toFixed(1)}°, ${pointWeather.requested_longitude.toFixed(1)}°)`,
+          points: pointWeather.hours.slice(0, 12).map((h) => ({
+            label: formatHourMin(h.valid_at),
+            value: Number((h.wind_speed_kn ?? 0).toFixed(1)),
+            secondary: h.wave_height_m !== null ? `浪 ${h.wave_height_m.toFixed(2)}m` : '内陆风场',
+          })),
+        }
+      }
+      if (weatherStations.length > 0) {
+        const sorted = [...weatherStations]
+          .filter((s) => s.wind_speed_kn !== null)
+          .sort((a, b) => (b.wind_speed_kn ?? 0) - (a.wind_speed_kn ?? 0))
+          .slice(0, 10)
+        return {
+          unit: 'kt',
+          color: '#2dd4bf',
+          label: 'MODEL DATA · Open-Meteo 全球主要航道风速分布',
+          points: sorted.map((s) => ({
+            label: s.name.slice(0, 4),
+            value: Number((s.wind_speed_kn ?? 0).toFixed(1)),
+            secondary: s.wave_height_m !== null ? `浪 ${s.wave_height_m.toFixed(1)}m` : s.region,
+          })),
+        }
+      }
+      if (marine?.kind === 'ready' && marine.records.length > 0) {
+        return {
+          unit: 'm',
+          color: '#2dd4bf',
+          label: 'MODEL DATA · Open-Meteo 有效波高',
+          points: marine.records.slice(0, 12).map((r) => ({
+            label: formatHourMin(r.valid_at),
+            value: r.wave_height_m ?? 0,
+          })),
+        }
+      }
+    }
+    if (trendTab === 'history' && historySummary && historySummary.buckets.length > 0) {
+      return {
+        unit: '条/桶',
+        color: '#f59e0b',
+        label: 'DERIVED · 美湾历史 AIS 分桶流量',
+        points: historySummary.buckets.map((b) => ({
+          label: formatHourMin(b.bucket_start),
+          value: b.position_count,
+          secondary: `${b.unique_vessels} 艘`,
+        })),
+      }
+    }
+    const quakePoints = [...earthquakes]
+      .filter((e) => e.magnitude !== null)
+      .slice(0, 14)
+      .reverse()
+      .map((e) => ({
+        label: formatHourMin(e.event_time),
+        value: Number((e.magnitude ?? 0).toFixed(1)),
+        secondary: e.place ?? e.event_id,
+      }))
+    return {
+      unit: 'M',
+      color: '#f43f5e',
+      label: 'OBSERVED · USGS 24h 地震震级序列',
+      points: quakePoints,
+    }
+  }, [trendTab, pointWeather, weatherStations, marine, historySummary, earthquakes])
+
+  const hasSelection = selected !== null || selectedLiveAisMmsi !== null
 
   return (
-    <main className="command-center">
+    <div className={`command-center ${minimalMode ? 'is-minimal-hud' : ''}`}>
+      {/* TOP COMMAND HEADER */}
       <header className="command-bar">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">
-            <ShipWheel size={19} />
-          </div>
-          <div>
-            <p className="brand-name">OceanScope</p>
-            <p className="brand-subtitle">SPATIAL INTELLIGENCE / PHASE 3</p>
-          </div>
-        </div>
-        <nav className="mode-nav" aria-label="工作模式">
-          <button className="mode-button active" type="button">
-            <MapPinned size={14} /> GLOBAL
-          </button>
-          <button className="mode-button" type="button">
-            <Anchor size={14} /> PORTS
-          </button>
-          <button className="mode-button" type="button">
-            <Waves size={14} /> OCEAN
-          </button>
-          <button className="mode-button" type="button">
-            <Activity size={14} /> EVENTS
-          </button>
-        </nav>
-        <div className="command-actions">
-          <span className="utc-clock">
-            <Clock3 size={14} /> {formatClock(new Date())} UTC
-          </span>
-          <span className="status-inline">
-            <span className="status-dot" /> {sourceState}
-          </span>
+        <div className="command-left">
           <button
-            className="icon-button"
             type="button"
-            title="刷新数据"
-            aria-label="刷新数据"
-            onClick={refresh}
+            className="brand-lockup"
+            aria-label="OceanScope 返回态势总览"
+            onClick={() => {
+              setActiveView('overview')
+              setMinimalMode(false)
+              setSelected(null)
+              setSelectedLiveAisMmsi(null)
+              setCountryFocusPorts(null)
+            }}
           >
-            <RefreshCw size={16} />
+            <OceanScopeLogo size={30} />
+            <div className="brand-copy">
+              <span className="brand-name">OceanScope</span>
+              <span className="real-data-pill">REAL DATA</span>
+            </div>
+          </button>
+
+          <nav className="view-nav" aria-label="功能模块切换">
+            {(
+              [
+                { id: 'overview', label: '态势总览' },
+                { id: 'history', label: '历史航迹' },
+                { id: 'risk', label: '风险中心' },
+                { id: 'intelligence', label: '证据智能' },
+                { id: 'data', label: '数据溯源' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`mode-button ${activeView === tab.id ? 'active' : ''}`}
+                aria-pressed={activeView === tab.id}
+                onClick={() => {
+                  setActiveView(tab.id)
+                  if (tab.id === 'intelligence' && !intelBrief && !intelLoading) {
+                    void handleGenerateBrief('us-gulf-ais', 'overview')
+                  }
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div className="command-title-plate">
+          <h1>全球港航态势感知与智能分析平台</h1>
+        </div>
+
+        <div className="command-actions">
+          <div className="search-wrap">
+            <label className="quick-search" aria-label="检索全球 17,600 公开港口或 UN/LOCODE">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="search"
+                placeholder="搜全球港口 (Shanghai / CNSHA)…"
+                value={searchTerm}
+                onFocus={() => setSearchOpen(true)}
+                onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setSearchTerm(val)
+                  if (val.trim().length < 2) setGlobalSearchResults([])
+                  setSearchOpen(true)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && globalSearchResults[0]) {
+                    selectMapItem({ kind: 'port', record: globalSearchResults[0] })
+                    setSearchOpen(false)
+                  }
+                }}
+              />
+            </label>
+            {searchOpen && searchTerm.trim().length >= 2 && (
+              <div className="search-dropdown" role="listbox" aria-label="港口全库检索结果">
+                <div className="search-dropdown-head">
+                  <span>全库 UN/LOCODE 匹配 ({globalSearchResults.length})</span>
+                  <span>点击直飞定位</span>
+                </div>
+                {globalSearchResults.length === 0 ? (
+                  <p className="record-state">未匹配到带坐标的公开港口</p>
+                ) : (
+                  globalSearchResults.map((port) => (
+                    <button
+                      key={port.id}
+                      type="button"
+                      className="search-option"
+                      onMouseDown={(event) => {
+                        event.preventDefault()
+                        selectMapItem({ kind: 'port', record: port })
+                        setSearchOpen(false)
+                      }}
+                    >
+                      <span>
+                        <strong>{port.name}</strong>
+                        <small>
+                          {port.country_code} ·{' '}
+                          {port.latitude !== null && port.longitude !== null
+                            ? `${port.latitude.toFixed(2)}°, ${port.longitude.toFixed(2)}°`
+                            : '无坐标'}
+                        </small>
+                      </span>
+                      <span className="search-code-pill">
+                        {port.un_locode ?? port.source_record_id}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <span className="utc-clock" aria-label="当前 UTC 时间">
+            <Clock3 size={13} aria-hidden="true" />
+            {clockText}
+          </span>
+
+          <div className="dimension-switch" role="group" aria-label="空间视图模式">
+            <button
+              type="button"
+              className={`dim-btn ${spatialMode === '3d' ? 'is-active' : ''}`}
+              aria-pressed={spatialMode === '3d'}
+              onClick={() => selectSpatialMode('3d')}
+            >
+              3D
+            </button>
+            <button
+              type="button"
+              className={`dim-btn ${spatialMode === '2d' ? 'is-active' : ''}`}
+              aria-pressed={spatialMode === '2d'}
+              onClick={() => selectSpatialMode('2d')}
+            >
+              2D
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={`refresh-button ${autoRefreshEnabled ? 'is-auto-on' : ''}`}
+            aria-pressed={autoRefreshEnabled}
+            onClick={() => {
+              const next = !autoRefreshEnabled
+              setAutoRefreshEnabled(next)
+              notify(
+                next
+                  ? '已开启实时自动更新（AIS 流实时 · 地震 4 分钟 · 全球洋流/气象 10 分钟）'
+                  : '已暂停后台定时自动更新（仍可随时手动点击“同步官源”）',
+                next ? 'emerald' : 'default',
+              )
+            }}
+            title="后台定时刷新实时地震、全球洋流与气象网格（切后台自动暂停）"
+          >
+            <span className={`auto-dot ${autoRefreshEnabled ? 'is-on' : ''}`} aria-hidden="true" />
+            <span>{autoRefreshEnabled ? '自动更新' : '手动更新'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="refresh-button is-sync"
+            aria-label="同步官源"
+            disabled={syncingFeeds}
+            onClick={() => void syncOfficialFeeds()}
+            title="向 USGS 官方地震流与 Open-Meteo 气象场拉取最新真实数据"
+          >
+            <CloudDownload size={13} className={syncingFeeds ? 'spin' : ''} aria-hidden="true" />
+            <span>同步官源</span>
+          </button>
+
+          <button type="button" className="refresh-button" aria-label="刷新数据" onClick={refresh}>
+            <RefreshCw size={13} className={spatialLoading ? 'spin' : ''} aria-hidden="true" />
+            <span>刷新数据</span>
           </button>
         </div>
       </header>
 
-      <div className="workspace-grid">
-        <aside className="left-rail">
-          <div className="rail-heading">
-            <div>
-              <p className="panel-kicker">CONTEXT / 01</p>
-              <h1>全球态势</h1>
+      {/* MAIN SPATIAL WORKSPACE + HUD OVERLAYS */}
+      <main className="workspace-main">
+        {/* CENTRAL FULL-BLEED 3D GLOBE / 2D MAP */}
+        <section className="spatial-backdrop" aria-label="主空间视图">
+          {rendererNotice && (
+            <div className="renderer-notice" role="status">
+              {rendererNotice}
             </div>
-            <button className="icon-button quiet" type="button" title="搜索" aria-label="搜索">
-              <Search size={16} />
-            </button>
-          </div>
-          <div className="search-field">
-            <Search size={15} />
-            <span>搜索港口、事件或坐标</span>
-            <kbd>/</kbd>
-          </div>
-          <PanelSection title="空间图层" icon={<Layers3 size={15} />}>
-            <LayerToggle
-              label="公开港口参考"
-              detail={layerDetail(spatial?.ports, 'UN/LOCODE')}
-              checked={portsVisible}
-              onChange={setPortsVisible}
-              color="cyan"
-            />
-            <LayerToggle
-              label="地震事件"
-              detail={layerDetail(spatial?.earthquakes, 'USGS past-hour')}
-              checked={earthquakesVisible}
-              onChange={setEarthquakesVisible}
-              color="coral"
-            />
-            <LayerToggle
-              label="海洋预报点"
-              detail="点击地图查询"
-              checked={inspectMarine}
-              onChange={setInspectMarine}
-              color="violet"
-            />
-          </PanelSection>
-          <PanelSection title="视口查询" icon={<SlidersHorizontal size={15} />}>
-            <dl className="viewport-facts">
-              <Fact label="覆盖范围" value={bounds ? formatBounds(bounds) : '等待地图视口'} />
-              <Fact
-                label="已载入 / 匹配"
-                value={
-                  spatialLoading
-                    ? '查询中…'
-                    : spatialLoaded === spatialTotal
-                      ? `${spatialLoaded} 条`
-                      : `${spatialLoaded} / ${spatialTotal} 条`
-                }
-              />
-              <Fact
-                label="请求时间"
-                value={spatial ? formatUtc(spatial.requestedAt) : '尚未请求'}
-              />
-            </dl>
-          </PanelSection>
-          <PanelSection title="视口记录" icon={<Database size={15} />}>
-            <ViewportRecords
-              ports={ports}
-              earthquakes={earthquakes}
-              portsState={spatial?.ports}
-              earthquakesState={spatial?.earthquakes}
-              selected={selected}
-              onSelect={selectMapItem}
-            />
-          </PanelSection>
-          <div className="coverage-note">
-            <CircleAlert size={15} />
-            <span>地图只显示当前视口内可公开记录；缺少覆盖不代表没有活动。</span>
-          </div>
-        </aside>
-
-        <section className="map-column" aria-label="空间工作区">
-          <div className="map-topline">
-            <div>
-              <p className="panel-kicker">LIVE VIEWPORT / WGS 84</p>
-              <h2>海事空间态势</h2>
+          )}
+          {actionToast && !rendererNotice && (
+            <div className={`action-toast is-${actionToast.tone}`} role="status">
+              {actionToast.text}
             </div>
-            <div className="map-topline-actions">
-              <div className="spatial-mode-control" aria-label="空间视图模式">
-                <button
-                  type="button"
-                  className={spatialMode === '3d' ? 'active' : ''}
-                  aria-pressed={spatialMode === '3d'}
-                  onClick={() => selectSpatialMode('3d')}
-                >
-                  <Globe2 size={13} /> 3D
-                </button>
-                <button
-                  type="button"
-                  className={spatialMode === '2d' ? 'active' : ''}
-                  aria-pressed={spatialMode === '2d'}
-                  onClick={() => selectSpatialMode('2d')}
-                >
-                  <MapPinned size={13} /> 2D
-                </button>
+          )}
+          <Suspense
+            fallback={
+              <div className="spatial-loading-fallback">
+                <span>正在加载空间渲染引擎…</span>
               </div>
-              <span className="data-label">REAL DATA</span>
-            </div>
-          </div>
-          <div className="map-frame">
-            <Suspense
-              fallback={
-                <div className="map-engine-loading">
-                  <span className="loading-mark" /> 初始化地图引擎
-                </div>
-              }
-            >
-              {spatialMode === '3d' ? (
-                <GlobeWorkspace
-                  ports={ports}
-                  earthquakes={earthquakes}
-                  portsVisible={portsVisible}
-                  earthquakesVisible={earthquakesVisible}
-                  inspectMarine={inspectMarine}
-                  onBoundsChange={setBounds}
-                  onSelection={selectMapItem}
-                  onUnavailable={fallBackTo2d}
-                />
-              ) : (
-                <MapWorkspace
-                  ports={ports}
-                  earthquakes={earthquakes}
-                  portsVisible={portsVisible}
-                  earthquakesVisible={earthquakesVisible}
-                  inspectMarine={inspectMarine}
-                  onBoundsChange={setBounds}
-                  onSelection={selectMapItem}
-                  liveAis={{ state: liveAis, transportConnected: liveAisTransportConnected }}
-                  onVesselSelection={selectLiveAisPosition}
-                  selectedVesselMmsi={selectedLiveAisMmsi}
-                />
-              )}
-            </Suspense>
-            {rendererNotice && <div className="renderer-notice">{rendererNotice}</div>}
-            {spatialLoading && (
-              <div className="map-loading">
-                <span className="loading-mark" /> 更新视口数据
-              </div>
+            }
+          >
+            {spatialMode === '3d' ? (
+              <GlobeWorkspace
+                ports={filteredPorts}
+                earthquakes={filteredEarthquakes}
+                weatherStations={weatherStations}
+                globalGrid={globalGrid}
+                earthMode={earthMode}
+                onEarthModeChange={(mode) => {
+                  setEarthMode(mode)
+                  const messages: Record<EarthLayerMode, { text: string; tone: ToastTone }> = {
+                    satellite: {
+                      text: '卫星地球：NASA Blue Marble + Natural Earth 50m 全球立体浮雕',
+                      tone: 'default',
+                    },
+                    terrain: {
+                      text: '全球地形：Natural Earth 1:50m 360° 陆地海拔与海底海沟/中脊测深图',
+                      tone: 'emerald',
+                    },
+                    temperature: {
+                      text: '全球温度：Open-Meteo 162 点实时全球气温热力场 (MODEL DATA · 点击查 24h)',
+                      tone: 'coral',
+                    },
+                    wind: {
+                      text: '全球气象：Open-Meteo 实时全球风速、云量与 162 点风向矢量 (MODEL DATA)',
+                      tone: 'teal',
+                    },
+                    currents: {
+                      text: '全球洋流：Open-Meteo Marine 全球表层洋流流速、流向与有效波高 (MODEL DATA)',
+                      tone: 'teal',
+                    },
+                  }
+                  const info = messages[mode]
+                  if (mode === 'temperature' || mode === 'wind' || mode === 'currents') {
+                    setTrendTab('weather')
+                  }
+                  notify(info.text, info.tone)
+                }}
+                portsVisible={portsVisible}
+                earthquakesVisible={earthquakesVisible}
+                weatherVisible={weatherVisible}
+                vesselsVisible={vesselsVisible}
+                inspectMarine={inspectMarine}
+                onBoundsChange={setBounds}
+                onSelection={selectMapItem}
+                onVesselSelection={selectLiveAisPosition}
+                onUnavailable={fallBackTo2d}
+                onTogglePorts={() => {
+                  const next = !portsVisible
+                  setPortsVisible(next)
+                  notify(
+                    next ? `港口图层已开启 (${filteredPorts.length} 视口点位)` : '港口图层已隐藏',
+                  )
+                }}
+                onToggleEarthquakes={() => {
+                  const next = !earthquakesVisible
+                  setEarthquakesVisible(next)
+                  if (next && earthquakes.length === 0) {
+                    notify(
+                      'USGS 地震图层已开启；点击右上角“同步官源”可立即拉取最新 24h 地震',
+                      'coral',
+                    )
+                  } else {
+                    notify(
+                      next
+                        ? `USGS 地震图层已开启 (${earthquakes.length} 条真实记录)`
+                        : '地震图层已隐藏',
+                      next ? 'coral' : 'default',
+                    )
+                  }
+                }}
+                onToggleWeather={() => {
+                  const next = !weatherVisible
+                  setWeatherVisible(next)
+                  setInspectMarine(next)
+                  if (next) setTrendTab('weather')
+                  notify(
+                    next
+                      ? `全球气象风场矢量已开启 (${weatherStations.length} 航道 · 点击任意海域查 24h 风浪)`
+                      : '气象风场矢量与点查已关闭',
+                    next ? 'teal' : 'default',
+                  )
+                }}
+                onToggleVessels={() => {
+                  const next = !vesselsVisible
+                  setVesselsVisible(next)
+                  if (next) focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.08)
+                  notify(
+                    next
+                      ? `芬兰湾实时船舶图层已开启 (${liveVesselsList.length} 艘 · 已飞掠定位)`
+                      : '实时船舶图层已隐藏',
+                    next ? 'emerald' : 'default',
+                  )
+                }}
+                onToggleTracksNotice={(visible) => {
+                  if (visible) {
+                    focusCoordinate(-90.0, 29.0, '美湾历史航迹', 2.2)
+                    notify('已开启美湾历史 AIS 航迹并飞掠定位', 'default')
+                  } else {
+                    notify('已隐藏历史航迹与覆盖框')
+                  }
+                }}
+                minimalMode={minimalMode}
+                onToggleMinimalMode={() => {
+                  const next = !minimalMode
+                  setMinimalMode(next)
+                  notify(next ? '已进入极简沉浸地球模式（再点“极简”恢复）' : '已恢复双侧态势仪表栏')
+                }}
+                historyTracks={historyTracks?.tracks ?? []}
+                liveVessels={liveAisUsable ? liveVesselsList : []}
+                cameraTarget={cameraTarget}
+                onFeedback={notify}
+              />
+            ) : (
+              <MapWorkspace
+                ports={filteredPorts}
+                earthquakes={filteredEarthquakes}
+                weatherStations={weatherStations}
+                portsVisible={portsVisible}
+                earthquakesVisible={earthquakesVisible}
+                weatherVisible={weatherVisible}
+                inspectMarine={inspectMarine}
+                onBoundsChange={setBounds}
+                onSelection={selectMapItem}
+                liveAis={{ state: liveAis, transportConnected: liveAisTransportConnected }}
+                onVesselSelection={selectLiveAisPosition}
+                selectedVesselMmsi={selectedLiveAisMmsi}
+                cameraTarget={cameraTarget}
+                historyTracks={historyTracks?.tracks ?? []}
+                corridorCells={historyCorridors?.cells ?? []}
+                geofences={geofences}
+                playbackIso={playbackIso}
+                showHistoryLayers={activeView === 'history' || activeView === 'risk'}
+              />
             )}
-            <div className="map-legend">
-              <span>
-                <i className="legend-dot cyan" />
-                港口
-              </span>
-              <span>
-                <i className="legend-dot coral" />
-                地震
-              </span>
-              <span>
-                <i className="legend-dot violet" />
-                预报查询
-              </span>
-              <span>
-                <i className="legend-dot amber" />
-                船舶 AIS（2D）
-              </span>
-            </div>
-          </div>
+          </Suspense>
         </section>
 
-        <aside className="right-rail">
-          <div className="rail-heading">
-            <div>
-              <p className="panel-kicker">INTELLIGENCE / 02</p>
-              <h2>选择情报</h2>
+        {/* OVERVIEW COMMAND CENTER DUAL HUD RAILS */}
+        {activeView === 'overview' && !minimalMode && (
+          <>
+            <aside className="hud-rail is-left" aria-label="左侧港航态势分析栏">
+              {/* Card 1: Real Data Distribution Donut (Every Row Clickable!) */}
+              <section className="hud-card">
+                <div className="hud-card-head">
+                  <h2>实时港航数据分布</h2>
+                  <span className="content-pill">DERIVED</span>
+                </div>
+                <DonutBreakdownChart
+                  segments={donutSegments}
+                  centerValue={totalIndexedRecords.toLocaleString()}
+                  centerLabel="已核验记录"
+                />
+                <div className="hud-card-foot">
+                  <span>
+                    平台状态：
+                    <strong>
+                      {platform.kind === 'ready'
+                        ? platform.status.system.overall_state
+                        : platform.kind === 'error'
+                          ? 'DATA UNAVAILABLE'
+                          : '检查中'}
+                    </strong>
+                  </span>
+                  <span>
+                    {platform.kind === 'ready'
+                      ? `${availableSourcesCount}/${sourcesList.length} 官源可用`
+                      : 'OFFLINE'}
+                  </span>
+                </div>
+              </section>
+
+              {/* Card 2: Time-Series Trend Area Chart (Wind/Wave + History + Quakes) */}
+              <section className="hud-card">
+                <div className="hud-card-head">
+                  <h2>时空态势趋势</h2>
+                  <div className="mini-tabs" role="group" aria-label="趋势数据源切换">
+                    <button
+                      type="button"
+                      className={`mini-tab ${trendTab === 'weather' ? 'is-active' : ''}`}
+                      onClick={() => setTrendTab('weather')}
+                    >
+                      风浪
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${trendTab === 'seismic' ? 'is-active' : ''}`}
+                      onClick={() => setTrendTab('seismic')}
+                    >
+                      地震
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${trendTab === 'history' ? 'is-active' : ''}`}
+                      onClick={() => setTrendTab('history')}
+                    >
+                      航迹
+                    </button>
+                  </div>
+                </div>
+                <AreaTrendChart
+                  ariaLabel={trendSeries.label}
+                  unit={trendSeries.unit}
+                  color={trendSeries.color}
+                  points={trendSeries.points}
+                  emptyText="DATA UNAVAILABLE"
+                />
+                <div className="hud-card-foot">
+                  <span>{trendSeries.label}</span>
+                  <span>UTC</span>
+                </div>
+              </section>
+
+              {/* Card 3: Ranked Top-5, Weather Stations & Accessible Viewport Records */}
+              <section className="hud-card is-grow">
+                <div className="hud-card-head">
+                  <h2>港航热点清单</h2>
+                  <div className="mini-tabs" role="group" aria-label="清单视图切换">
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'viewport' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('viewport')}
+                    >
+                      视口
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'weather' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('weather')}
+                    >
+                      风场
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'seismic' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('seismic')}
+                    >
+                      地震
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'countries' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('countries')}
+                    >
+                      国家
+                    </button>
+                  </div>
+                </div>
+
+                {countryFocusPorts && rankTab === 'viewport' && (
+                  <div className="hud-card-foot" style={{ borderTop: 0, paddingTop: 0 }}>
+                    <span>国家筛选：{countryFocusPorts.code}</span>
+                    <button
+                      type="button"
+                      className="mini-tab"
+                      onClick={() => {
+                        setCountryFocusPorts(null)
+                        notify('已恢复全球视口记录')
+                      }}
+                    >
+                      清除筛选
+                    </button>
+                  </div>
+                )}
+
+                {rankTab === 'countries' ? (
+                  portSummary ? (
+                    <div className="ranked-list">
+                      {portSummary.top_countries.slice(0, 6).map((item, idx) => (
+                        <button
+                          key={item.country_code}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => void handleSelectCountryTop(item.country_code)}
+                        >
+                          <span className={`rank-badge is-r${idx + 1}`}>{idx + 1}</span>
+                          <strong>{item.country_code} 港口群</strong>
+                          <span>{item.total_ports.toLocaleString()} 港</span>
+                          <small>
+                            坐标{' '}
+                            {((item.geocoded_ports / Math.max(item.total_ports, 1)) * 100).toFixed(
+                              0,
+                            )}
+                            %
+                          </small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state is-unavailable">DATA UNAVAILABLE</p>
+                  )
+                ) : rankTab === 'weather' ? (
+                  weatherStations.length > 0 ? (
+                    <div className="ranked-list">
+                      {[...weatherStations]
+                        .sort((a, b) => (b.wind_speed_kn ?? 0) - (a.wind_speed_kn ?? 0))
+                        .slice(0, 8)
+                        .map((st, idx) => (
+                          <button
+                            key={st.station_id}
+                            type="button"
+                            className="ranked-row is-clickable"
+                            onClick={() => selectMapItem({ kind: 'weather', station: st })}
+                          >
+                            <span className={`rank-badge is-r${idx + 1}`}>{idx + 1}</span>
+                            <strong>{st.name}</strong>
+                            <span>
+                              {st.wind_speed_kn !== null
+                                ? `${st.wind_speed_kn.toFixed(0)} kt`
+                                : '—'}
+                            </span>
+                            <small>
+                              {st.wave_height_m !== null
+                                ? `浪 ${st.wave_height_m.toFixed(1)}m`
+                                : formatCompass(st.wind_direction_deg)}
+                            </small>
+                          </button>
+                        ))}
+                    </div>
+                  ) : (
+                    <p className="record-state is-unavailable">DATA UNAVAILABLE</p>
+                  )
+                ) : rankTab === 'seismic' ? (
+                  filteredEarthquakes.length > 0 ? (
+                    <div className="ranked-list">
+                      {[...filteredEarthquakes]
+                        .sort((a, b) => (b.magnitude ?? 0) - (a.magnitude ?? 0))
+                        .slice(0, 8)
+                        .map((eq, idx) => (
+                          <button
+                            key={eq.id}
+                            type="button"
+                            className="ranked-row is-clickable"
+                            onClick={() => selectMapItem({ kind: 'earthquake', record: eq })}
+                          >
+                            <span className={`rank-badge is-r${idx + 1}`}>{idx + 1}</span>
+                            <strong>{eq.place ?? eq.event_id}</strong>
+                            <span>M {eq.magnitude?.toFixed(1) ?? '—'}</span>
+                            <small>{eq.depth_km.toFixed(0)} km</small>
+                          </button>
+                        ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">
+                      当前视口暂无地震记录（可点击右上角“同步官源”拉取 USGS 24h 地震）
+                    </p>
+                  )
+                ) : (
+                  <ViewportRecordsList
+                    ports={filteredPorts}
+                    earthquakes={filteredEarthquakes}
+                    portsState={spatial?.ports}
+                    earthquakesState={spatial?.earthquakes}
+                    selected={selected}
+                    onSelect={selectMapItem}
+                  />
+                )}
+              </section>
+            </aside>
+
+            <aside className="hud-rail is-right" aria-label="右侧情报与状态监控栏">
+              {/* Top 4 Real Clickable Multi-Hue KPI Tiles */}
+              <section className="kpi-quad" aria-label="核心真实数据概览">
+                <button
+                  type="button"
+                  className="kpi-tile is-ports"
+                  onClick={() => {
+                    setPortsVisible(true)
+                    setRankTab('countries')
+                    notify('公开港口：UNECE UN/LOCODE 17,600 个真实记录')
+                  }}
+                >
+                  <Anchor size={14} className="kpi-ico is-cyan" aria-hidden="true" />
+                  <span>公开港口</span>
+                  <strong>
+                    {portSummary
+                      ? portSummary.total_ports.toLocaleString()
+                      : spatial?.ports.kind === 'ready'
+                        ? spatial.ports.total.toLocaleString()
+                        : '—'}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  className="kpi-tile is-live"
+                  onClick={() => {
+                    setVesselsVisible(true)
+                    focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.05)
+                    notify('已飞往芬兰湾查看 Pelyr 实时船舶', 'emerald')
+                  }}
+                >
+                  <Ship size={14} className="kpi-ico is-green" aria-hidden="true" />
+                  <span>实时 AIS</span>
+                  <strong>{liveAisUsable ? liveVesselsList.length : 'OFFLINE'}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="kpi-tile is-quakes"
+                  onClick={() => {
+                    setEarthquakesVisible(true)
+                    setRankTab('seismic')
+                    setTrendTab('seismic')
+                    if (strongestEarthquake) {
+                      selectMapItem({ kind: 'earthquake', record: strongestEarthquake })
+                    } else {
+                      notify('当前无有效地震缓存，点击“同步官源”立即拉取 USGS', 'coral')
+                    }
+                  }}
+                >
+                  <Activity size={14} className="kpi-ico is-coral" aria-hidden="true" />
+                  <span>24h 地震</span>
+                  <strong>
+                    {spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.total : 'OFFLINE'}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  className="kpi-tile is-risk"
+                  onClick={() => setActiveView('risk')}
+                >
+                  <AlertTriangle size={14} className="kpi-ico is-amber" aria-hidden="true" />
+                  <span>风险指标</span>
+                  <strong>{riskData ? riskData.total_indicators : '—'}</strong>
+                </button>
+              </section>
+
+              {/* Card 1: Synchronized 2D Overview World Minimap */}
+              <section className="hud-card">
+                <div className="hud-card-head">
+                  <h2>全球覆盖分布</h2>
+                  <span className="bounds-tag">{bounds ? formatBounds(bounds) : 'WGS 84'}</span>
+                </div>
+                <OverviewMinimap
+                  bounds={bounds}
+                  ports={ports}
+                  earthquakes={earthquakes}
+                  weatherStations={weatherStations}
+                  onFocusCoordinate={(lon, lat, label) => {
+                    focusCoordinate(lon, lat, label)
+                    notify(`视角已飞掠至 ${label}`)
+                  }}
+                />
+              </section>
+
+              {/* Card 2: Selection Inspector OR Situational Rings + Risk Alerts + Live AIS */}
+              <section className="hud-card is-grow">
+                <div className="hud-card-head">
+                  <h2>{hasSelection ? '对象详情与溯源' : '运行态势与实时船舶'}</h2>
+                  {hasSelection ? (
+                    <button
+                      type="button"
+                      className="mini-tab"
+                      onClick={() => {
+                        setSelected(null)
+                        setSelectedLiveAisMmsi(null)
+                        setMarine(null)
+                        setPointWeather(null)
+                      }}
+                    >
+                      返回态势
+                    </button>
+                  ) : (
+                    <span className="content-pill">DERIVED</span>
+                  )}
+                </div>
+
+                {selected ? (
+                  <SelectionInspector
+                    selected={selected}
+                    marine={marine}
+                    pointWeather={pointWeather}
+                    pointWeatherLoading={pointWeatherLoading}
+                    weatherMeta={weatherField}
+                  />
+                ) : (
+                  <div className="right-scroll-stack">
+                    <div className="ring-quad">
+                      <MetricRingGauge
+                        percent={sourceAvailPct}
+                        label="官源可用"
+                        detail={`${availableSourcesCount}/${sourcesList.length} 官方源可用`}
+                        color="#38bdf8"
+                      />
+                      <MetricRingGauge
+                        percent={geocodePct}
+                        label="港口坐标"
+                        detail="UN/LOCODE 含坐标占比"
+                        color="#f59e0b"
+                      />
+                      <MetricRingGauge
+                        percent={acceptancePct}
+                        label="采集接受"
+                        detail="B3 近期任务平均接受率"
+                        color="#a78bfa"
+                      />
+                      <MetricRingGauge
+                        percent={riskReviewPct}
+                        label="风险已阅"
+                        detail="Phase 6 人工复核完成率"
+                        color="#34d399"
+                      />
+                    </div>
+
+                    {riskData && riskData.indicators.length > 0 && (
+                      <div className="alert-strip" aria-label="近期风险规则提示">
+                        {riskData.indicators.slice(0, 3).map((ind) => (
+                          <button
+                            key={ind.indicator_id}
+                            type="button"
+                            className={`alert-line is-${ind.severity}`}
+                            onClick={() => {
+                              focusCoordinate(ind.longitude, ind.latitude, ind.title, 2.2)
+                              setActiveView('risk')
+                            }}
+                          >
+                            <AlertTriangle size={12} aria-hidden="true" />
+                            <span>{ind.title}</span>
+                            <small>{ind.content_label}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <LiveAisStatusPanel
+                      status={liveAis.status}
+                      gap={liveAis.gap}
+                      transportConnected={liveAisTransportConnected}
+                      transportIssue={liveAisTransportIssue}
+                    />
+                    <LiveAisVesselInspector
+                      state={liveAis}
+                      transportConnected={liveAisTransportConnected}
+                      selectedMmsi={selectedLiveAisMmsi}
+                      onSelect={selectLiveAisPosition}
+                    />
+                  </div>
+                )}
+              </section>
+            </aside>
+          </>
+        )}
+
+        {/* DEDICATED PHASE 5 / 6 / 8 / B3 WORKSPACE DRAWERS */}
+        {activeView === 'history' && (
+          <HistoryAnalyticsDrawer
+            summary={historySummary}
+            tracks={historyTracks}
+            corridors={historyCorridors}
+            playbackIso={playbackIso}
+            onPlaybackChange={setPlaybackIso}
+            onFocusCoordinate={(lon, lat, label) => {
+              focusCoordinate(lon, lat, label, 2.05)
+              setSpatialMode('2d')
+            }}
+            onClose={() => setActiveView('overview')}
+          />
+        )}
+        {activeView === 'risk' && (
+          <RiskCenterDrawer
+            riskData={riskData}
+            geofences={geofences}
+            onReview={handleReviewRisk}
+            onCreateGeofence={handleCreateGeofence}
+            onDeleteGeofence={handleDeleteGeofence}
+            onFocusCoordinate={(lon, lat, label) => focusCoordinate(lon, lat, label, 2.15)}
+            onClose={() => setActiveView('overview')}
+          />
+        )}
+        {activeView === 'intelligence' && (
+          <IntelligenceDrawer
+            presets={intelPresets}
+            brief={intelBrief}
+            loading={intelLoading}
+            onGenerate={handleGenerateBrief}
+            onFocusCoordinate={(lon, lat, label) => focusCoordinate(lon, lat, label, 2.2)}
+            onClose={() => setActiveView('overview')}
+          />
+        )}
+        {activeView === 'data' && (
+          <DataProvenanceDrawer
+            status={platform.kind === 'ready' ? platform.status : null}
+            runs={ingestionRuns}
+            onClose={() => setActiveView('overview')}
+          />
+        )}
+      </main>
+
+      {/* BOTTOM 5-CARD MARITIME MODULE STRIP (Each domain color-coded & functional) */}
+      {!minimalMode && (
+        <footer className="bottom-strip" aria-label="海事功能模块快捷入口">
+          <button
+            type="button"
+            className={`module-card is-live ${spatialMode === '2d' && activeView === 'overview' ? 'is-active' : ''}`}
+            onClick={() => {
+              setActiveView('overview')
+              setVesselsVisible(true)
+              setSpatialMode('2d')
+              focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.0)
+              notify('已切换 2D 海图并定位芬兰湾实时船舶试点', 'emerald')
+            }}
+          >
+            <div className="module-card-head">
+              <Ship size={15} className="kpi-ico is-green" aria-hidden="true" />
+              <strong>实时船舶态势</strong>
+              <StateBadge
+                state={liveAisUsable ? (liveAis.status?.source_state ?? 'LIVE') : 'OFFLINE'}
+              />
             </div>
-            <Database size={17} className="muted-icon" />
+            <p>
+              {liveAisUsable
+                ? `芬兰湾试点 ${liveVesselsList.length} 艘实时 AIS 船舶`
+                : '芬兰湾固定试点 · DATA UNAVAILABLE'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            className={`module-card is-weather ${earthMode === 'temperature' || earthMode === 'wind' || earthMode === 'currents' ? 'is-active' : ''}`}
+            onClick={() => {
+              setActiveView('overview')
+              setSpatialMode('3d')
+              const nextMode: EarthLayerMode =
+                earthMode === 'temperature'
+                  ? 'wind'
+                  : earthMode === 'wind'
+                    ? 'currents'
+                    : 'temperature'
+              setEarthMode(nextMode)
+              setWeatherVisible(true)
+              setInspectMarine(true)
+              setTrendTab('weather')
+              setRankTab('weather')
+              notify(
+                nextMode === 'temperature'
+                  ? '已切换至全球温度地球（再点切换全球风场 / 全球洋流）'
+                  : nextMode === 'wind'
+                    ? '已切换至全球气象风场地球（再点切换全球洋流）'
+                    : '已切换至全球洋流与浪高地球（点击海域查 24h 数据）',
+                'teal',
+              )
+            }}
+          >
+            <div className="module-card-head">
+              <Wind size={15} className="kpi-ico is-teal" aria-hidden="true" />
+              <strong>全球气象与洋流</strong>
+              <span className="content-pill is-model">MODEL DATA</span>
+            </div>
+            <p>
+              {maxWindStation
+                ? `162 全球网格 · 最高风速 ${maxWindStation.name} ${maxWindStation.wind_speed_kn?.toFixed(0) ?? '—'} kt`
+                : 'Open-Meteo 全球温度 / 风场 / 洋流专题切换'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            className={`module-card is-quake ${activeView === 'overview' && rankTab === 'seismic' ? 'is-active' : ''}`}
+            onClick={() => {
+              setActiveView('overview')
+              setEarthquakesVisible(true)
+              setRankTab('seismic')
+              setTrendTab('seismic')
+              if (strongestEarthquake) {
+                selectMapItem({ kind: 'earthquake', record: strongestEarthquake })
+              } else {
+                void syncOfficialFeeds()
+              }
+            }}
+          >
+            <div className="module-card-head">
+              <Activity size={15} className="kpi-ico is-coral" aria-hidden="true" />
+              <strong>全球地震监测</strong>
+              <StateBadge state={spatial?.earthquakes.kind === 'ready' ? 'LIVE' : 'OFFLINE'} />
+            </div>
+            <p>
+              {strongestEarthquake
+                ? `24h ${spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.total : earthquakes.length} 次 · 最强 M${strongestEarthquake.magnitude?.toFixed(1) ?? '—'} ${strongestEarthquake.place ?? ''}`
+                : 'USGS 官方 24h 地震流 · 点击立即拉取'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            className={`module-card is-history ${activeView === 'history' ? 'is-active' : ''}`}
+            onClick={() => {
+              setActiveView('history')
+              focusCoordinate(-90.0, 29.0, '美湾历史航迹', 2.1)
+            }}
+          >
+            <div className="module-card-head">
+              <History size={15} className="kpi-ico is-amber" aria-hidden="true" />
+              <strong>历史航迹分析</strong>
+              <span className="content-pill">DERIVED</span>
+            </div>
+            <p>
+              {historySummary
+                ? `美国水域 ${historySummary.unique_vessels} 艘 · 真实航迹回放与对比`
+                : 'NOAA MarineCadastre 有界归档'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            className={`module-card is-risk ${activeView === 'risk' || activeView === 'intelligence' ? 'is-active' : ''}`}
+            onClick={() => setActiveView(activeView === 'risk' ? 'intelligence' : 'risk')}
+          >
+            <div className="module-card-head">
+              <BrainCircuit size={15} className="kpi-ico is-violet" aria-hidden="true" />
+              <strong>风险与证据智能</strong>
+              <span className="content-pill is-alert">
+                {riskData ? `${riskData.total_indicators} 提示` : 'RULES'}
+              </span>
+            </div>
+            <p>确定性规则复核 · PostGIS 围栏 · 零幻觉证据简报</p>
+          </button>
+        </footer>
+      )}
+    </div>
+  )
+}
+
+function SelectionInspector({
+  selected,
+  marine,
+  pointWeather,
+  pointWeatherLoading,
+  weatherMeta,
+}: {
+  selected: MapSelection
+  marine: LayerLoadState<MarineForecastRecord> | null
+  pointWeather: PointWeatherData | null
+  pointWeatherLoading: boolean
+  weatherMeta: WeatherFieldData | null
+}) {
+  if (selected.kind === 'port') {
+    const { record } = selected
+    return (
+      <div className="inspector-body">
+        <div className="inspector-title">
+          <Anchor size={14} aria-hidden="true" />
+          <h3>{record.name}</h3>
+        </div>
+        <p className="inspector-sub">
+          {record.un_locode ?? record.source_record_id} · {record.country_code}
+        </p>
+        <dl className="fact-list">
+          <Fact label="坐标" value={formatCoordinate(record.latitude, record.longitude)} />
+          <Fact label="功能码" value={record.function_code ?? '—'} />
+          <Fact
+            label="来源与状态"
+            value={`${record.provenance.source_display_name} · ${record.provenance.source_state}`}
+          />
+          <Fact label="数据版本" value={record.provenance.data_version} />
+          <Fact label="入库时间" value={formatUtc(record.provenance.ingested_at)} />
+          <Fact
+            label="质量标记"
+            value={record.quality_flags.length > 0 ? record.quality_flags.join(', ') : '无异常标记'}
+          />
+        </dl>
+        <a
+          className="provenance-link"
+          href={record.provenance.source_url}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {record.provenance.attribution_text}
+        </a>
+      </div>
+    )
+  }
+
+  if (selected.kind === 'earthquake') {
+    const { record } = selected
+    return (
+      <div className="inspector-body">
+        <div className="inspector-title">
+          <Activity size={14} aria-hidden="true" />
+          <h3>{record.place ?? record.event_id}</h3>
+        </div>
+        <p className="inspector-sub">
+          M {record.magnitude?.toFixed(1) ?? '—'} · 震源深度 {record.depth_km.toFixed(1)} km
+        </p>
+        <dl className="fact-list">
+          <Fact label="坐标" value={formatCoordinate(record.latitude, record.longitude)} />
+          <Fact label="发生时间" value={formatUtc(record.event_time)} />
+          <Fact
+            label="来源与状态"
+            value={`${record.provenance.source_display_name} · ${record.provenance.source_state}`}
+          />
+          <Fact label="海啸标识" value={record.tsunami ? '已标记（需核验官方通报）' : '否'} />
+        </dl>
+        <a
+          className="provenance-link"
+          href={record.detail_url ?? record.provenance.source_url}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {record.provenance.attribution_text}
+        </a>
+      </div>
+    )
+  }
+
+  if (selected.kind === 'weather') {
+    const { station } = selected
+    return (
+      <div className="inspector-body">
+        <div className="inspector-title">
+          <Wind size={14} aria-hidden="true" />
+          <h3>{station.name}</h3>
+        </div>
+        <p className="inspector-sub">
+          {station.region} · {formatCoordinate(station.latitude, station.longitude)}
+        </p>
+        <div className="inspector-badges">
+          <span className="content-pill is-model">MODEL DATA</span>
+          {weatherMeta && <StateBadge state={weatherMeta.source_state} />}
+        </div>
+        <dl className="fact-list">
+          <Fact
+            label="10m 风速 / 阵风"
+            value={`${formatMeasure(station.wind_speed_kn, 'kt')} / ${formatMeasure(station.wind_gusts_kn, 'kt')}`}
+          />
+          <Fact
+            label="风向（来向）"
+            value={
+              station.wind_direction_deg !== null
+                ? `${station.wind_direction_deg.toFixed(0)}° (${formatCompass(station.wind_direction_deg)})`
+                : '—'
+            }
+          />
+          <Fact
+            label="有效波高 / 周期"
+            value={`${formatMeasure(station.wave_height_m, 'm')} / ${formatMeasure(station.wave_period_s, 's')}`}
+          />
+          <Fact
+            label="海流流速 / 流向"
+            value={`${formatMeasure(station.ocean_current_velocity_kmh, 'km/h')} · ${formatCompass(station.ocean_current_direction_deg)}`}
+          />
+          <Fact
+            label="海表温度 / 气温"
+            value={`${formatMeasure(station.sea_surface_temperature_c, '°C')} / ${formatMeasure(station.air_temperature_c, '°C')}`}
+          />
+          <Fact label="海平面气压" value={formatMeasure(station.pressure_hpa, 'hPa')} />
+          <Fact
+            label="有效时刻"
+            value={station.observed_at ? formatUtc(station.observed_at) : '—'}
+          />
+        </dl>
+        <p className="provenance-footnote">
+          {weatherMeta?.warning ?? '数值模型预报，仅作态势参考，不得用于航行避碰或应急决策。'}
+        </p>
+        <a
+          className="provenance-link"
+          href="https://open-meteo.com/en/docs/marine-weather-api"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {weatherMeta?.attribution_text ??
+            'Weather & marine model data by Open-Meteo.com (CC BY 4.0)'}
+        </a>
+      </div>
+    )
+  }
+
+  // Coordinate live Open-Meteo wind + marine point lookup
+  const firstHour = pointWeather?.hours[0] ?? null
+  return (
+    <div className="inspector-body">
+      <div className="inspector-title">
+        <MapPin size={14} aria-hidden="true" />
+        <h3>任意坐标气象海况点查</h3>
+      </div>
+      <p className="inspector-sub">{formatCoordinate(selected.latitude, selected.longitude)}</p>
+      {pointWeatherLoading && !pointWeather && !marine ? (
+        <p className="record-state">正在向 Open-Meteo 查询实时风场与海洋模型…</p>
+      ) : pointWeather && firstHour ? (
+        <>
+          <div className="inspector-badges">
+            <span className="content-pill is-model">MODEL DATA</span>
+            <StateBadge state={pointWeather.source_state} />
+            {pointWeather.marine_coverage === 'NO COVERAGE' && (
+              <span className="content-pill is-alert">海域 NO COVERAGE</span>
+            )}
           </div>
-          {selected ? <SelectionPanel selection={selected} marine={marine} /> : <EmptySelection />}
-          <div className="right-divider" />
-          <SourceHealth platform={platform} />
-          <div className="right-divider" />
-          <LiveAisStatusPanel
-            status={liveAis.status}
-            gap={liveAis.gap}
-            transportConnected={liveAisTransportConnected}
-            transportIssue={liveAisTransportIssue}
-          />
-          <div className="right-divider" />
-          <LiveAisVesselInspector
-            state={liveAis}
-            transportConnected={liveAisTransportConnected}
-            selectedMmsi={selectedLiveAisMmsi}
-            onSelect={selectLiveAisPosition}
-          />
-        </aside>
-      </div>
-
-      <nav className="module-dock" aria-label="模块导航">
-        <DockItem icon={<MapPinned size={16} />} label="总览" active />
-        <DockItem icon={<ShipWheel size={16} />} label="船舶" disabled />
-        <DockItem icon={<Anchor size={16} />} label="港口" />
-        <DockItem icon={<Waves size={16} />} label="环境" />
-        <DockItem icon={<Activity size={16} />} label="事件" />
-        <DockItem icon={<Clock3 size={16} />} label="历史" disabled />
-        <DockItem icon={<Database size={16} />} label="数据" />
-      </nav>
-    </main>
-  )
-}
-
-function SelectionPanel({
-  selection,
-  marine,
-}: {
-  selection: MapSelection
-  marine: LayerLoadState<MarineForecastRecord> | null
-}) {
-  if (selection.kind === 'port') return <PortInspector record={selection.record} />
-  if (selection.kind === 'earthquake') return <EarthquakeInspector record={selection.record} />
-  return (
-    <MarineInspector
-      latitude={selection.latitude}
-      longitude={selection.longitude}
-      marine={marine}
-    />
-  )
-}
-
-function PortInspector({ record }: { record: PortRecord }) {
-  return (
-    <div className="inspector">
-      <div className="selection-title">
-        <span className="selection-icon cyan-bg">
-          <Anchor size={16} />
-        </span>
-        <div>
-          <p className="panel-kicker">PORT REFERENCE</p>
-          <h3>{record.name || '未命名位置'}</h3>
-          <p>
-            {record.un_locode ?? record.source_record_id} · {record.country_code}
-          </p>
-        </div>
-      </div>
-      <InfoGrid
-        items={[
-          ['坐标', formatCoordinate(record.latitude, record.longitude)],
-          ['记录类型', record.record_type.toUpperCase()],
-          ['来源状态', record.provenance.source_state],
-          ['数据版本', record.provenance.data_version],
-        ]}
-      />
-      <ProvenanceNote record={record.provenance} flags={record.quality_flags} />
-    </div>
-  )
-}
-
-function EarthquakeInspector({ record }: { record: EarthquakeRecord }) {
-  return (
-    <div className="inspector">
-      <div className="selection-title">
-        <span className="selection-icon coral-bg">
-          <CircleAlert size={16} />
-        </span>
-        <div>
-          <p className="panel-kicker">USGS EVENT</p>
-          <h3>{record.place ?? '地震事件'}</h3>
-          <p>{formatUtc(record.event_time)}</p>
-        </div>
-      </div>
-      <div className="magnitude-readout">
-        <strong>{record.magnitude?.toFixed(1) ?? '—'}</strong>
-        <span>MAGNITUDE</span>
-      </div>
-      <InfoGrid
-        items={[
-          ['深度', `${record.depth_km.toFixed(1)} km`],
-          ['审核状态', record.provider_status ?? '未知'],
-          ['海啸字段', record.tsunami ? '是' : '否'],
-          ['来源状态', record.provenance.source_state],
-        ]}
-      />
-      <ProvenanceNote record={record.provenance} flags={record.quality_flags} />
-      <p className="warning-copy">
-        USGS 海啸字段是提供方元数据，不是 OceanScope 的影响预测或警报。
-      </p>
-    </div>
-  )
-}
-
-function MarineInspector({
-  latitude,
-  longitude,
-  marine,
-}: {
-  latitude: number
-  longitude: number
-  marine: LayerLoadState<MarineForecastRecord> | null
-}) {
-  const point = marine?.kind === 'ready' ? marine.records[0] : null
-  return (
-    <div className="inspector">
-      <div className="selection-title">
-        <span className="selection-icon violet-bg">
-          <Waves size={16} />
-        </span>
-        <div>
-          <p className="panel-kicker">MODEL DATA / OPEN-METEO</p>
-          <h3>海洋预报查询</h3>
-          <p>{formatCoordinate(latitude, longitude)}</p>
-        </div>
-      </div>
-      {!marine ? (
-        <div className="inspector-loading">
-          <span className="loading-mark" /> 请求精确坐标预报…
-        </div>
+          <dl className="fact-list">
+            <Fact label="有效时刻" value={formatUtc(firstHour.valid_at)} />
+            <Fact
+              label="10m 风速 / 风向"
+              value={`${formatMeasure(firstHour.wind_speed_kn, 'kt')} · ${formatCompass(firstHour.wind_direction_deg)}`}
+            />
+            <Fact label="海平面气压" value={formatMeasure(firstHour.pressure_hpa, 'hPa')} />
+            <Fact label="气温" value={formatMeasure(firstHour.air_temperature_c, '°C')} />
+            <Fact
+              label="有效波高"
+              value={
+                pointWeather.marine_coverage === 'NO COVERAGE'
+                  ? 'NO COVERAGE (非海域格点)'
+                  : formatMeasure(firstHour.wave_height_m, 'm')
+              }
+            />
+            <Fact
+              label="海表温度"
+              value={formatMeasure(firstHour.sea_surface_temperature_c, '°C')}
+            />
+            <Fact
+              label="海流流速"
+              value={formatMeasure(firstHour.ocean_current_velocity_kmh, 'km/h')}
+            />
+          </dl>
+          <p className="provenance-footnote">{pointWeather.warning}</p>
+        </>
+      ) : !marine ? (
+        <p className="record-state">正在查询 Open-Meteo 海洋模型…</p>
       ) : marine.kind === 'unavailable' ? (
-        <Unavailable message="此坐标没有可用的已存储预报，或来源已不可用。" />
-      ) : !point ? (
-        <Unavailable message="NO COVERAGE · 当前时间窗没有预报点。" />
+        <p className="record-state is-unavailable">DATA UNAVAILABLE · {marine.message}</p>
+      ) : marine.records.length === 0 ? (
+        <p className="record-state">
+          NO COVERAGE · 该精确坐标在当前存储窗口内无 Open-Meteo Marine 格点记录（不以 0 替代）。
+        </p>
       ) : (
         <>
-          <div className="forecast-primary">
-            <strong>
-              {point.wave_height_m?.toFixed(1) ?? '—'} <small>m</small>
-            </strong>
-            <span>有效于 {formatUtc(point.valid_at)}</span>
-          </div>
-          <InfoGrid
-            items={[
-              ['海温', formatMeasure(point.sea_surface_temperature_c, '°C')],
-              ['浪周期', formatMeasure(point.wave_period_s, 's')],
-              ['海流速度', formatMeasure(point.ocean_current_velocity_kmh, 'km/h')],
-              ['模型', point.model],
-            ]}
-          />
-          <ProvenanceNote record={point.provenance} flags={point.quality_flags} />
+          <span className="content-pill is-model">MODEL DATA</span>
+          <dl className="fact-list">
+            <Fact label="模型" value={marine.records[0]!.model} />
+            <Fact label="有效时刻" value={formatUtc(marine.records[0]!.valid_at)} />
+            <Fact label="有效波高" value={formatMeasure(marine.records[0]!.wave_height_m, 'm')} />
+            <Fact
+              label="海表温度"
+              value={formatMeasure(marine.records[0]!.sea_surface_temperature_c, '°C')}
+            />
+            <Fact
+              label="海流流速"
+              value={formatMeasure(marine.records[0]!.ocean_current_velocity_kmh, 'km/h')}
+            />
+          </dl>
         </>
       )}
     </div>
   )
 }
 
-function EmptySelection() {
-  return (
-    <div className="empty-selection">
-      <div className="empty-crosshair">
-        <LocateFixed size={22} />
-      </div>
-      <strong>未选择空间对象</strong>
-      <p>选择港口或地震事件查看证据；开启“海洋预报点”后，点击海面查询精确坐标。</p>
-    </div>
-  )
-}
-function Unavailable({ message }: { message: string }) {
-  return (
-    <div className="unavailable-block">
-      <strong>DATA UNAVAILABLE</strong>
-      <p>{message}</p>
-    </div>
-  )
-}
-function InfoGrid({ items }: { items: [string, string][] }) {
-  return (
-    <dl className="info-grid">
-      {items.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-function ProvenanceNote({ record, flags }: { record: PortRecord['provenance']; flags: string[] }) {
-  const effectiveTime = record.published_at ?? record.retrieved_at
-  return (
-    <div className="provenance-note">
-      <span>
-        {record.source_display_name} · {record.source_state}
-        {record.cache_age_seconds !== null
-          ? ` · 缓存 ${formatDuration(record.cache_age_seconds)}`
-          : ''}
-      </span>
-      <span>来源时间：{formatUtc(effectiveTime)}</span>
-      <a href={record.source_url} target="_blank" rel="noreferrer">
-        {record.attribution_text}
-      </a>
-      {flags.length > 0 && <span className="quality-flag">质量提示：{flags.join(', ')}</span>}
-    </div>
-  )
-}
-function SourceHealth({ platform }: { platform: PlatformView }) {
-  if (platform.kind === 'loading')
-    return (
-      <div className="source-health">
-        <p className="panel-kicker">SOURCE LENS</p>
-        <div className="health-line">
-          <span className="loading-mark" />
-          读取来源状态
-        </div>
-      </div>
-    )
-  if (platform.kind === 'error')
-    return (
-      <div className="source-health">
-        <p className="panel-kicker">SOURCE LENS</p>
-        <Unavailable message={platform.message} />
-      </div>
-    )
-  const usable = platform.status.catalog.sources.filter((source) => source.has_usable_data).length
-  return (
-    <div className="source-health">
-      <p className="panel-kicker">SOURCE LENS / PHASE 2</p>
-      <div className="health-score">
-        <strong>
-          {usable}/{platform.status.catalog.sources.length}
-        </strong>
-        <span>来源可用</span>
-      </div>
-      <div className="health-line">
-        <span className="status-dot" /> API {platform.status.system.overall_state}
-      </div>
-      <p className="health-time">检查于 {formatUtc(platform.status.system.checked_at)}</p>
-    </div>
-  )
-}
-function PanelSection({
-  title,
-  icon,
-  children,
-}: {
-  title: string
-  icon: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <section className="panel-section">
-      <div className="panel-section-heading">
-        <span>{icon}</span>
-        <h2>{title}</h2>
-        <ChevronDown size={14} />
-      </div>
-      {children}
-    </section>
-  )
-}
-function ViewportRecords({
+function ViewportRecordsList({
   ports,
   earthquakes,
   portsState,
@@ -691,26 +1981,28 @@ function ViewportRecords({
   onSelect: (selection: MapSelection) => void
 }) {
   const records = [
-    ...ports.slice(0, 6).map((record) => ({
-      key: `port-${record.id}`,
-      kind: '港口',
-      title: record.name || record.un_locode || record.source_record_id,
-      detail: `${record.country_code} · ${record.provenance.source_state}`,
-      active: selected?.kind === 'port' && selected.record.id === record.id,
-      select: () => onSelect({ kind: 'port', record }),
-    })),
-    ...earthquakes.slice(0, 6).map((record) => ({
+    ...earthquakes.slice(0, 4).map((record) => ({
       key: `earthquake-${record.id}`,
       kind: '地震',
+      kindClass: 'is-quake',
       title: record.place ?? record.event_id,
       detail: `M ${record.magnitude?.toFixed(1) ?? '—'} · ${formatUtc(record.event_time)}`,
       active: selected?.kind === 'earthquake' && selected.record.id === record.id,
       select: () => onSelect({ kind: 'earthquake', record }),
     })),
+    ...ports.slice(0, 6).map((record) => ({
+      key: `port-${record.id}`,
+      kind: '港口',
+      kindClass: '',
+      title: record.name || record.un_locode || record.source_record_id,
+      detail: `${record.country_code} · ${record.provenance.source_state}`,
+      active: selected?.kind === 'port' && selected.record.id === record.id,
+      select: () => onSelect({ kind: 'port', record }),
+    })),
   ]
 
   if (!portsState && !earthquakesState) {
-    return <p className="record-state">等待视口数据</p>
+    return <p className="record-state">等待视口数据…</p>
   }
   if (records.length === 0) {
     const unavailable =
@@ -731,7 +2023,7 @@ function ViewportRecords({
           aria-pressed={record.active}
           onClick={record.select}
         >
-          <span className="record-kind">{record.kind}</span>
+          <span className={`record-kind ${record.kindClass}`}>{record.kind}</span>
           <span className="record-copy">
             <strong>{record.title}</strong>
             <small>{record.detail}</small>
@@ -740,62 +2032,13 @@ function ViewportRecords({
       ))}
       {ports.length + earthquakes.length > records.length && (
         <p className="record-overflow">
-          另有 {ports.length + earthquakes.length - records.length} 条
+          视口内另有 {ports.length + earthquakes.length - records.length} 条公开记录
         </p>
       )}
     </div>
   )
 }
-function LayerToggle({
-  label,
-  detail,
-  checked,
-  onChange,
-  color,
-}: {
-  label: string
-  detail: string
-  checked: boolean
-  onChange: (value: boolean) => void
-  color: string
-}) {
-  return (
-    <label className="layer-toggle">
-      <span className={`layer-swatch ${color}`} />
-      <span className="layer-copy">
-        <strong>{label}</strong>
-        <small>{detail}</small>
-      </span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      <span className="toggle-track" aria-hidden="true">
-        <span />
-      </span>
-    </label>
-  )
-}
-function DockItem({
-  icon,
-  label,
-  active = false,
-  disabled = false,
-}: {
-  icon: ReactNode
-  label: string
-  active?: boolean
-  disabled?: boolean
-}) {
-  return (
-    <button className={`dock-item ${active ? 'active' : ''}`} type="button" disabled={disabled}>
-      {icon}
-      <span>{label}</span>
-      {disabled && <small>计划</small>}
-    </button>
-  )
-}
+
 function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div className="fact">
@@ -804,42 +2047,61 @@ function Fact({ label, value }: { label: string; value: string }) {
     </div>
   )
 }
-function layerDetail(layer: LayerLoadState<unknown> | undefined, fallback: string) {
-  if (!layer) return fallback
-  return layer.kind === 'ready'
-    ? `${layer.total} 条${layer.truncated ? ' · 已截断' : ''}`
-    : 'DATA UNAVAILABLE'
-}
+
 function formatBounds(bounds: ViewportBounds) {
   return `${bounds.west.toFixed(0)}°…${bounds.east.toFixed(0)}° / ${bounds.south.toFixed(0)}°…${bounds.north.toFixed(0)}°`
 }
+
 function formatCoordinate(latitude: number | null, longitude: number | null) {
   return latitude === null || longitude === null
     ? 'DATA UNAVAILABLE'
     : `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}° WGS 84`
 }
+
 function formatMeasure(value: number | null, unit: string) {
   return value === null ? '—' : `${value.toFixed(1)} ${unit}`
 }
-function formatDuration(seconds: number) {
-  if (seconds < 60) return `${seconds} 秒`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`
-  return `${Math.floor(seconds / 3600)} 小时`
+
+function formatCompass(deg: number | null) {
+  if (deg === null) return '—'
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8
+  return dirs[idx]!
 }
-function formatClock(date: Date) {
-  return new Intl.DateTimeFormat('zh-CN', {
+
+function formatHourMin(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+function formatFullUtc(date: Date) {
+  return `${new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
     timeZone: 'UTC',
-  }).format(date)
+  }).format(date)} UTC`
 }
+
 function formatUtc(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? '时间不可用'
-    : `${new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' }).format(date)} UTC`
+    : `${new Intl.DateTimeFormat('zh-CN', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+        timeZone: 'UTC',
+      }).format(date)} UTC`
 }
 
 function initialSpatialMode(): SpatialMode {

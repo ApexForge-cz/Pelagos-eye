@@ -477,23 +477,23 @@ p {
 .renderer-notice,
 .action-toast {
   position: absolute;
-  top: 0.65rem;
+  top: 3.15rem;
   left: 50%;
   z-index: 28;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.36rem 0.82rem;
+  padding: 0.32rem 0.78rem;
   border: 1px solid rgb(251 191 36 / 48%);
   border-radius: 999px;
-  background: rgb(17 21 31 / 94%);
+  background: rgb(15 19 29 / 94%);
   color: #fef3c7;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
   box-shadow: 0 8px 24px rgb(0 0 0 / 50%);
   white-space: nowrap;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 42rem);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -537,6 +537,135 @@ p {
   z-index: 2;
   pointer-events: none;
   box-shadow: inset 0 0 3.6rem rgb(2 4 9 / 58%);
+}
+
+/* Top-Center 5-Mode Global Earth Switcher */
+.globe-mode-switcher {
+  position: absolute;
+  top: 0.65rem;
+  left: 50%;
+  z-index: 20;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0.24rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgb(13 17 26 / 90%);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
+  backdrop-filter: blur(10px);
+}
+
+.earth-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.3rem 0.62rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 640;
+  white-space: nowrap;
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.earth-mode-pill:hover {
+  color: var(--text-strong);
+  background: rgb(148 163 184 / 12%);
+}
+
+.earth-mode-pill.is-active.is-mode-satellite {
+  color: #bae6fd;
+  border-color: rgb(56 189 248 / 65%);
+  background: rgb(7 89 133 / 44%);
+}
+.earth-mode-pill.is-active.is-mode-terrain {
+  color: #d1fae5;
+  border-color: rgb(52 211 153 / 65%);
+  background: rgb(6 95 70 / 46%);
+}
+.earth-mode-pill.is-active.is-mode-temperature {
+  color: #fed7aa;
+  border-color: rgb(249 115 22 / 70%);
+  background: rgb(154 52 18 / 48%);
+}
+.earth-mode-pill.is-active.is-mode-wind {
+  color: #99f6e4;
+  border-color: rgb(45 212 191 / 68%);
+  background: rgb(17 94 89 / 48%);
+}
+.earth-mode-pill.is-active.is-mode-currents {
+  color: #a5f3fc;
+  border-color: rgb(6 182 212 / 72%);
+  background: rgb(14 116 144 / 48%);
+}
+
+/* Physical Colorbar Legend for Terrain / Temperature / Wind / Ocean Currents */
+.globe-colorbar {
+  position: absolute;
+  bottom: 2.55rem;
+  left: 50%;
+  z-index: 12;
+  transform: translateX(-50%);
+  width: min(26rem, calc(100% - 43rem));
+  min-width: 17.5rem;
+  padding: 0.36rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: rgb(12 16 25 / 90%);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 46%);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.24rem;
+}
+
+.colorbar-head {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.68rem;
+  flex-wrap: wrap;
+}
+
+.colorbar-head strong {
+  color: var(--text-strong);
+}
+
+.colorbar-badge {
+  padding: 0.06rem 0.34rem;
+  border-radius: 4px;
+  background: rgb(45 212 191 / 16%);
+  color: #99f6e4;
+  font-size: 0.6rem;
+  font-weight: 720;
+  letter-spacing: 0.03em;
+}
+
+.colorbar-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.62rem;
+}
+
+.colorbar-track {
+  height: 7px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 14%);
+}
+
+.colorbar-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.61rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .globe-labels-layer {

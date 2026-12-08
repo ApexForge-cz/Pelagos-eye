@@ -260,3 +260,59 @@ def get_point_weather(
         source_urls=list(snapshot.source_urls),
         hours=[PointWeatherHourResponse.model_validate(hour) for hour in snapshot.hours],
     )
+
+
+class GlobalGridCellResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+    observed_at: str | None
+    temperature_2m_c: float | None
+    wind_speed_kn: float | None
+    wind_direction_deg: float | None
+    pressure_hpa: float | None
+    cloud_cover_pct: float | None
+    sea_surface_temperature_c: float | None
+    wave_height_m: float | None
+    wave_direction_deg: float | None
+    ocean_current_velocity_kmh: float | None
+    ocean_current_direction_deg: float | None
+
+
+class GlobalWeatherGridResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    latitudes: list[float]
+    longitudes: list[float]
+    cells: list[GlobalGridCellResponse]
+
+
+@router.get("/global-grid", response_model=GlobalWeatherGridResponse)
+def get_global_weather_grid(
+    service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
+    refresh: bool = False,
+) -> GlobalWeatherGridResponse:
+    """Return a uniform 9x18 global Open-Meteo temperature, wind, and ocean current grid."""
+    snapshot = service.get_global_grid(force_refresh=refresh)
+    return GlobalWeatherGridResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        latitudes=list(snapshot.latitudes),
+        longitudes=list(snapshot.longitudes),
+        cells=[GlobalGridCellResponse.model_validate(cell) for cell in snapshot.cells],
+    )

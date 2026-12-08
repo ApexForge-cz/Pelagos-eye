@@ -220,6 +220,54 @@ export interface EarthquakeRefreshResult {
   artifact_reference: string
 }
 
+export interface GlobalGridCell {
+  latitude: number
+  longitude: number
+  observed_at: string | null
+  temperature_2m_c: number | null
+  wind_speed_kn: number | null
+  wind_direction_deg: number | null
+  pressure_hpa: number | null
+  cloud_cover_pct: number | null
+  sea_surface_temperature_c: number | null
+  wave_height_m: number | null
+  wave_direction_deg: number | null
+  ocean_current_velocity_kmh: number | null
+  ocean_current_direction_deg: number | null
+}
+
+export interface GlobalWeatherGridData {
+  generated_at: string
+  retrieved_at: string
+  content_label: 'MODEL DATA'
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  attribution_text: string
+  warning: string
+  source_urls: string[]
+  latitudes: number[]
+  longitudes: number[]
+  cells: GlobalGridCell[]
+}
+
+export async function loadGlobalWeatherGrid(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<GlobalWeatherGridData | null> {
+  try {
+    const query = refresh ? '?refresh=true' : ''
+    const response = await fetch(`/ocean/global-grid${query}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) return null
+    return (await response.json()) as GlobalWeatherGridData
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
+}
+
 export async function loadWeatherField(
   refresh = false,
   signal?: AbortSignal,

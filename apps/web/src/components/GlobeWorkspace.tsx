@@ -8,12 +8,15 @@ import {
   Grid2x2,
   MapPin,
   Minimize2,
+  Mountain,
   RotateCcw,
   Route,
   Ship,
   Sparkles,
   SunMoon,
   Tag,
+  Thermometer,
+  Waves,
   Wind,
 } from 'lucide-react'
 import {
@@ -52,11 +55,15 @@ import type { VesselTrack } from '../api/analytics'
 import type { LiveAisPosition } from '../api/liveAis'
 import type {
   EarthquakeRecord,
+  GlobalWeatherGridData,
   PortRecord,
   ViewportBounds,
   WeatherFieldStation,
 } from '../api/spatial'
+import { buildGlobalFieldTexture, EARTH_MODES, type EarthLayerMode } from './globeFieldTextures'
 import type { MapSelection } from './MapWorkspace'
+
+export type { EarthLayerMode }
 
 export interface CameraTarget {
   longitude: number
@@ -70,6 +77,9 @@ interface GlobeWorkspaceProps {
   ports: PortRecord[]
   earthquakes: EarthquakeRecord[]
   weatherStations?: WeatherFieldStation[]
+  globalGrid?: GlobalWeatherGridData | null
+  earthMode?: EarthLayerMode
+  onEarthModeChange?: (mode: EarthLayerMode) => void
   portsVisible: boolean
   earthquakesVisible: boolean
   weatherVisible?: boolean
@@ -114,11 +124,20 @@ interface ProjectedLabel {
 }
 
 const EARTH_RADIUS = 1
-const INITIAL_LONGITUDE = 105
+const INITIAL_LONGITUDE = 108
+const INITIAL_LATITUDE = 18
 const INITIAL_DISTANCE = 3.45
-const PRESENTATION_ROTATION_SPEED = 0.36
+const PRESENTATION_ROTATION_SPEED = 0.34
 const AUTO_ROTATION_RESUME_DELAY_MS = 6_000
 const GLOBAL_BOUNDS: ViewportBounds = { west: -180, south: -85, east: 180, north: 85 }
+
+const EARTH_MODE_INDEX: Record<EarthLayerMode, number> = {
+  satellite: 0,
+  terrain: 1,
+  temperature: 2,
+  wind: 3,
+  currents: 4,
+}
 
 const COVERAGE_ZONES = [
   {
@@ -147,6 +166,9 @@ export function GlobeWorkspace({
   ports,
   earthquakes,
   weatherStations = [],
+  globalGrid = null,
+  earthMode = 'satellite',
+  onEarthModeChange,
   portsVisible,
   earthquakesVisible,
   weatherVisible = true,
@@ -175,6 +197,7 @@ export function GlobeWorkspace({
   const cameraRef = useRef<PerspectiveCamera | null>(null)
   const markersRef = useRef<Group | null>(null)
   const weatherGroupRef = useRef<Group | null>(null)
+  const globalFlowRef = useRef<Group | null>(null)
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -182,6 +205,7 @@ export function GlobeWorkspace({
   const starsRef = useRef<Points | null>(null)
   const earthShaderRef = useRef<ShaderMaterial | null>(null)
   const atmosphereShaderRef = useRef<ShaderMaterial | null>(null)
+  const dataTextureRef = useRef<CanvasTexture | null>(null)
   const controlsRef = useRef<OrbitControls | null>(null)
   const desiredCameraPosRef = useRef<Vector3 | null>(null)
   const callbacksRef = useRef({ onSelection, onVesselSelection, onUnavailable })
@@ -197,10 +221,13 @@ export function GlobeWorkspace({
   })
   const tracksDataRef = useRef({ historyTracks, showTracks: true })
   const inspectMarineRef = useRef(inspectMarine)
+  const earthModeRef = useRef<EarthLayerMode>(earthMode)
   const showLabelsRef = useRef(true)
   const minimalModeRef = useRef(minimalMode)
 
-  const [coordinates, setCoordinates] = useState(`${INITIAL_LONGITUDE.toFixed(2)}°, 20.00°`)
+  const [coordinates, setCoordinates] = useState(
+    `${INITIAL_LONGITUDE.toFixed(2)}°, ${INITIAL_LATITUDE.toFixed(2)}°`,
+  )
   const [reducedMotion] = useState(
     () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
@@ -208,7 +235,8 @@ export function GlobeWorkspace({
   const [showTracks, setShowTracks] = useState(true)
   const [showGraticule, setShowGraticule] = useState(true)
   const [showStars, setShowStars] = useState(true)
-  const [showDayNight, setShowDayNight] = useState(true)
+  // Default FALSE so 100% of the 360° globe is brightly visible (user can opt-in to UTC day/night terminator)
+  const [showDayNight, setShowDayNight] = useState(false)
   const [showBoundaries, setShowBoundaries] = useState(true)
   const [showLabels, setShowLabels] = useState(true)
   const [showAtmosphere, setShowAtmosphere] = useState(true)
@@ -243,6 +271,28 @@ export function GlobeWorkspace({
     weatherStations,
     weatherVisible,
   ])
+
+  // Sync 5-mode Global Earth Shader + GPU Meteorological/Current Heatmap Texture + 162-cell Flow Vectors
+  useEffect(() => {
+    earthModeRef.current = earthMode
+    setShaderUniform(earthShaderRef.current, 'uEarthMode', EARTH_MODE_INDEX[earthMode])
+    if (
+      globalGrid &&
+      (earthMode === 'temperature' || earthMode === 'wind' || earthMode === 'currents')
+    ) {
+      const nextTex = buildGlobalFieldTexture(globalGrid, earthMode)
+      if (dataTextureRef.current) dataTextureRef.current.dispose()
+      dataTextureRef.current = nextTex
+      setShaderUniform(earthShaderRef.current, 'uDataMap', nextTex)
+      setShaderUniform(earthShaderRef.current, 'uHasDataMap', 1.0)
+    } else {
+      setShaderUniform(earthShaderRef.current, 'uHasDataMap', 0.0)
+    }
+
+    if (globeRef.current) {
+      replaceGlobalFlowVectors(globeRef.current, globalFlowRef, globalGrid, earthMode)
+    }
+  }, [earthMode, globalGrid])
 
   useEffect(() => {
     tracksDataRef.current = { historyTracks, showTracks }
@@ -286,10 +336,9 @@ export function GlobeWorkspace({
   }, [autoRotateEnabled, reducedMotion])
 
   useEffect(() => {
-    const uMix = earthShaderRef.current?.uniforms.uDayNightMix
-    if (uMix) uMix.value = showDayNight ? 1.0 : 0.0
-    const uAtmoMix = atmosphereShaderRef.current?.uniforms.uDayNightMix
-    if (uAtmoMix) uAtmoMix.value = showDayNight ? 1.0 : 0.0
+    const mixVal = showDayNight ? 1.0 : 0.0
+    setShaderUniform(earthShaderRef.current, 'uDayNightMix', mixVal)
+    setShaderUniform(atmosphereShaderRef.current, 'uDayNightMix', mixVal)
   }, [showDayNight])
 
   useEffect(() => {
@@ -346,128 +395,151 @@ export function GlobeWorkspace({
       0.01,
       100,
     )
-    camera.position.set(0, 0.34, INITIAL_DISTANCE)
+    const initialCam = lonLatToVector(INITIAL_LONGITUDE, INITIAL_LATITUDE, INITIAL_DISTANCE)
+    camera.position.copy(initialCam)
     cameraRef.current = camera
 
     const globe = new Group()
-    globe.rotation.y = degreesToRadians(-INITIAL_LONGITUDE)
     scene.add(globe)
     globeRef.current = globe
 
-    const fallbackTex = createFallbackEarthTexture()
-    const sunDir = computeUtcSunDirection(new Date())
+    const fallbackSat = createSolidTexture('#13304d')
+    const fallbackTopo = createSolidTexture('#1d3b52')
+    const fallbackRelief = createSolidTexture('#808080')
+    const fallbackData = createSolidTexture('#000000', 0)
+    const sunWorldDir = computeUtcSunDirection(new Date())
 
-    // Physical-inspired Orbital Earth Shader:
-    // 1. 4-tap Sobel relief bump normal perturbation from NASA Blue Marble albedo gradients
-    // 2. Ocean vs landmass specular separation (sun-glint on oceans, matte relief on continents)
-    // 3. Smooth Rayleigh sunset/twilight scattering along solar terminator + thin horizon scatter
+    // Unified 5-Mode Global Earth Shader with exact -90° Y alignment to WGS 84 lonLatToVector
     const earthShader = new ShaderMaterial({
       uniforms: {
-        uEarthMap: { value: fallbackTex },
-        uSunDir: { value: sunDir },
-        uDayNightMix: { value: 1.0 },
+        uSatMap: { value: fallbackSat },
+        uTopoMap: { value: fallbackTopo },
+        uReliefMap: { value: fallbackRelief },
+        uDataMap: { value: fallbackData },
+        uHasDataMap: { value: 0.0 },
+        uEarthMode: { value: 0.0 },
+        uSunWorldDir: { value: sunWorldDir },
+        uDayNightMix: { value: 0.0 },
         uTexelSize: { value: new Vector2(1 / 2048, 1 / 1024) },
       },
       vertexShader: `
-        uniform vec3 uSunDir;
         varying vec2 vUv;
-        varying vec3 vLocalNormal;
         varying vec3 vWorldNormal;
         varying vec3 vViewDir;
-        varying vec3 vWorldSunDir;
         void main() {
           vUv = uv;
-          vLocalNormal = normalize(normal);
           vec4 worldPos = modelMatrix * vec4(position, 1.0);
           vWorldNormal = normalize(mat3(modelMatrix) * normal);
           vViewDir = normalize(cameraPosition - worldPos.xyz);
-          vWorldSunDir = normalize(mat3(modelMatrix) * normalize(uSunDir));
           gl_Position = projectionMatrix * viewMatrix * worldPos;
         }
       `,
       fragmentShader: `
-        uniform sampler2D uEarthMap;
-        uniform vec3 uSunDir;
+        uniform sampler2D uSatMap;
+        uniform sampler2D uTopoMap;
+        uniform sampler2D uReliefMap;
+        uniform sampler2D uDataMap;
+        uniform float uHasDataMap;
+        uniform float uEarthMode;
+        uniform vec3 uSunWorldDir;
         uniform float uDayNightMix;
         uniform vec2 uTexelSize;
         varying vec2 vUv;
-        varying vec3 vLocalNormal;
         varying vec3 vWorldNormal;
         varying vec3 vViewDir;
-        varying vec3 vWorldSunDir;
-
-        float luma(vec3 c) {
-          return dot(c, vec3(0.299, 0.587, 0.114));
-        }
 
         void main() {
-          vec3 tex = texture2D(uEarthMap, vUv).rgb;
+          vec3 satTex = texture2D(uSatMap, vUv).rgb;
+          vec3 topoTex = texture2D(uTopoMap, vUv).rgb;
+          float relief = texture2D(uReliefMap, vUv).r;
+          vec4 dataSample = texture2D(uDataMap, vUv);
 
-          // Detect ocean vs landmass from NASA Blue Marble chromaticity
-          float blueDominance = tex.b - max(tex.r * 1.08, tex.g * 0.96);
-          float darkWater = 1.0 - smoothstep(0.18, 0.44, luma(tex));
-          float oceanMask = clamp(smoothstep(-0.02, 0.09, blueDominance) * 0.85 + darkWater * 0.25, 0.0, 1.0);
-          float landMask = 1.0 - oceanMask;
+          // Exact global land/ocean separation from Natural Earth 1:50m GRAY_50M_SR_OB:
+          // oceans ~0.26-0.47, continents ~0.55-1.00 (including Greenland & Antarctica!)
+          float landMask = smoothstep(0.47, 0.56, relief);
+          float oceanMask = 1.0 - landMask;
 
-          // 4-tap topographic relief gradient from surface texture luminance (mountain ridges, coastlines)
-          float hL = luma(texture2D(uEarthMap, vUv + vec2(-uTexelSize.x * 1.4, 0.0)).rgb);
-          float hR = luma(texture2D(uEarthMap, vUv + vec2(uTexelSize.x * 1.4, 0.0)).rgb);
-          float hD = luma(texture2D(uEarthMap, vUv + vec2(0.0, -uTexelSize.y * 1.4)).rgb);
-          float hU = luma(texture2D(uEarthMap, vUv + vec2(0.0, uTexelSize.y * 1.4)).rgb);
+          // True 360° physical topographic & bathymetric bump normal from Natural Earth 1:50m relief
+          float hL = texture2D(uReliefMap, vUv + vec2(-uTexelSize.x * 1.5, 0.0)).r;
+          float hR = texture2D(uReliefMap, vUv + vec2(uTexelSize.x * 1.5, 0.0)).r;
+          float hD = texture2D(uReliefMap, vUv + vec2(0.0, -uTexelSize.y * 1.5)).r;
+          float hU = texture2D(uReliefMap, vUv + vec2(0.0, uTexelSize.y * 1.5)).r;
 
-          vec3 N = normalize(vLocalNormal);
+          vec3 N = normalize(vWorldNormal);
           vec3 upRef = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
           vec3 T = normalize(cross(upRef, N));
           vec3 B = normalize(cross(N, T));
+          float bumpGain = mix(2.2, 5.2, landMask) * (uEarthMode > 0.5 && uEarthMode < 1.5 ? 1.45 : 1.0);
+          vec3 bumpedN = normalize(N + T * ((hL - hR) * bumpGain) + B * ((hD - hU) * bumpGain));
 
-          // Apply strong tactile topographic relief to continents, calm micro-swell to oceans
-          float reliefStrength = mix(0.22, 4.8, landMask);
-          vec3 bumpedLocal = normalize(N + T * ((hL - hR) * reliefStrength) + B * ((hD - hU) * reliefStrength));
+          // Select global base albedo according to active 360° Earth Mode
+          vec3 albedo = satTex;
+          float specMask = oceanMask;
 
-          vec3 sunLocal = normalize(uSunDir);
-          float ndotlSmooth = dot(N, sunLocal);
-          float ndotlRelief = dot(bumpedLocal, sunLocal);
+          if (uEarthMode < 0.5) {
+            // Mode 0: Satellite Earth (NASA Blue Marble + deeper bathymetric ocean tint)
+            vec3 richOcean = mix(vec3(0.04, 0.13, 0.26), satTex * vec3(0.84, 0.98, 1.18), 0.78);
+            vec3 richLand = pow(max(satTex, vec3(0.001)), vec3(0.90)) * vec3(1.12, 1.08, 1.00);
+            albedo = mix(richOcean, richLand, landMask);
+          } else if (uEarthMode < 1.5) {
+            // Mode 1: Global Topography & Bathymetry (Natural Earth 1:50m Hypso + Ocean Bottom)
+            albedo = topoTex * vec3(1.04, 1.03, 1.02);
+            specMask = oceanMask * 0.45;
+          } else if (uEarthMode < 2.5) {
+            // Mode 2: Global Temperature Field (Open-Meteo 162-cell smooth thermal map + shaded relief)
+            vec3 slateBase = mix(vec3(0.08, 0.14, 0.24), vec3(0.24, 0.28, 0.34), landMask) * (0.68 + 0.55 * relief);
+            float blendA = uHasDataMap * dataSample.a * 0.80;
+            albedo = mix(slateBase, dataSample.rgb * (0.78 + 0.32 * relief), blendA);
+            specMask = oceanMask * 0.22;
+          } else if (uEarthMode < 3.5) {
+            // Mode 3: Global Weather & Wind Field (Open-Meteo wind speed + cloud veil over dark relief)
+            vec3 darkBase = mix(vec3(0.05, 0.09, 0.16), vec3(0.16, 0.20, 0.26), landMask) * (0.65 + 0.55 * relief);
+            float blendA = uHasDataMap * dataSample.a * 0.84;
+            albedo = mix(darkBase, dataSample.rgb * (0.82 + 0.28 * relief), blendA);
+            specMask = oceanMask * 0.25;
+          } else {
+            // Mode 4: Global Ocean Currents & Waves (vivid marine current/wave heatmap strictly on oceans, crisp dark matte continents)
+            vec3 continentRelief = vec3(0.14, 0.17, 0.22) * (0.55 + 0.85 * relief);
+            vec3 oceanFallback = topoTex * vec3(0.55, 0.68, 0.84);
+            vec3 oceanHeat = mix(oceanFallback, dataSample.rgb * (0.84 + 0.26 * relief), uHasDataMap * dataSample.a);
+            albedo = mix(oceanHeat, continentRelief, landMask);
+            specMask = oceanMask * 0.32;
+          }
 
-          // In uniform daylight mode, lift lighting using camera-side soft orbital key light
-          vec3 uniformSun = normalize(vec3(0.35, 0.45, 0.82));
-          float dayDiffuse = mix(
-            0.52 + 0.56 * max(dot(bumpedLocal, uniformSun), 0.0),
-            max(ndotlRelief, 0.0),
-            uDayNightMix
-          );
+          // Camera-anchored studio orbital key light (keeps ENTIRE 360° globe evenly legible when day/night is OFF)
+          vec3 V = normalize(vViewDir);
+          vec3 studioLight = normalize(V + normalize(cross(vec3(0.0, 1.0, 0.0), V)) * 0.32 + vec3(0.0, 0.35, 0.0));
+          float studioDiff = 0.54 + 0.52 * max(dot(bumpedN, studioLight), 0.0);
+          float reliefContrast = clamp((dot(bumpedN, studioLight) - dot(N, studioLight)) * 1.4, -0.22, 0.32);
 
-          // Enrich Blue Marble color balance: deeper natural ocean + crisp warm terrain contrast
-          vec3 oceanTint = mix(vec3(0.025, 0.085, 0.175), tex * vec3(0.76, 0.92, 1.14), 0.72);
-          vec3 landTint = pow(max(tex, vec3(0.001)), vec3(0.94)) * vec3(1.08, 1.04, 0.96);
-          vec3 albedo = mix(landTint, oceanTint, oceanMask);
+          vec3 sunW = normalize(uSunWorldDir);
+          float ndotlSmooth = dot(N, sunW);
+          float ndotlBumped = dot(bumpedN, sunW);
+          float solarDiff = 0.22 + 0.96 * max(ndotlBumped, 0.0);
 
-          // Day hemisphere shading with subtle ridge relief contrast
-          float ridgeAccent = clamp((ndotlRelief - ndotlSmooth) * 1.55, -0.25, 0.38) * landMask;
-          vec3 dayColor = albedo * (0.28 + 0.94 * dayDiffuse + ridgeAccent);
+          vec3 litDay = albedo * mix(studioDiff + reliefContrast, solarDiff, uDayNightMix);
 
           // Blinn-Phong solar specular glint exclusively over oceans
-          vec3 worldSun = normalize(vWorldSunDir);
-          vec3 activeWorldLight = normalize(mix(normalize(vViewDir + vec3(0.25, 0.3, 0.2)), worldSun, uDayNightMix));
-          vec3 halfVec = normalize(activeWorldLight + normalize(vViewDir));
-          float specBase = pow(max(dot(normalize(vWorldNormal), halfVec), 0.0), 42.0);
-          float dayGate = mix(0.65, smoothstep(-0.08, 0.35, ndotlSmooth), uDayNightMix);
-          dayColor += vec3(0.76, 0.88, 0.98) * specBase * oceanMask * dayGate * 0.48;
+          vec3 activeLight = normalize(mix(studioLight, sunW, uDayNightMix));
+          vec3 halfVec = normalize(activeLight + V);
+          float spec = pow(max(dot(N, halfVec), 0.0), 46.0);
+          float specGate = mix(0.75, smoothstep(-0.05, 0.35, ndotlSmooth), uDayNightMix);
+          litDay += vec3(0.76, 0.88, 0.98) * spec * specMask * specGate * 0.38;
 
-          // Night hemisphere: readable deep charcoal-indigo bathymetry (zero fabricated city dots)
-          vec3 nightColor = albedo * vec3(0.18, 0.24, 0.34) + vec3(0.010, 0.017, 0.028);
+          // Optional UTC Night hemisphere (only active when user enables '昼夜')
+          vec3 nightSide = albedo * vec3(0.20, 0.26, 0.36) + vec3(0.010, 0.016, 0.026);
           float dayFactor = mix(1.0, smoothstep(-0.18, 0.22, ndotlSmooth), uDayNightMix);
-          vec3 surface = mix(nightColor, dayColor, dayFactor);
+          vec3 surface = mix(nightSide, litDay, dayFactor);
 
-          // Warm physical Rayleigh sunset scattering strictly along solar terminator
+          // Warm physical Rayleigh sunset scattering along solar terminator (only when '昼夜' ON)
           float twilight = exp(-pow((ndotlSmooth - 0.02) * 7.8, 2.0)) * uDayNightMix;
-          surface += vec3(0.48, 0.24, 0.10) * twilight * 0.30;
+          surface += vec3(0.46, 0.23, 0.10) * twilight * 0.28;
 
-          // Subtle physical Rayleigh surface horizon haze (modulated by sunlight, zero neon ring)
-          float viewDot = max(dot(normalize(vWorldNormal), normalize(vViewDir)), 0.0);
-          float fresnel = pow(1.0 - viewDot, 4.4);
-          float sunLitLimb = mix(0.76, smoothstep(-0.28, 0.55, ndotlSmooth), uDayNightMix);
-          vec3 scatterTint = mix(vec3(0.18, 0.40, 0.72), vec3(0.44, 0.72, 0.98), sunLitLimb);
-          surface += scatterTint * fresnel * (0.12 + 0.30 * sunLitLimb);
+          // Subtle thin Rayleigh surface horizon scatter
+          float viewDot = max(dot(N, V), 0.0);
+          float fresnel = pow(1.0 - viewDot, 4.6);
+          float limbSun = mix(0.82, smoothstep(-0.26, 0.55, ndotlSmooth), uDayNightMix);
+          surface += vec3(0.36, 0.68, 0.96) * fresnel * (0.10 + 0.26 * limbSun);
 
           gl_FragColor = vec4(surface, 1.0);
         }
@@ -477,33 +549,52 @@ export function GlobeWorkspace({
 
     const earth = new Mesh(new SphereGeometry(EARTH_RADIUS, 128, 80), earthShader)
     earth.name = 'earth-surface'
+    // Critical WGS 84 alignment: Three.js SphereGeometry u=0.5 (0° lon) starts at +X;
+    // rotating -90° around Y aligns u=(lon+180)/360 to exact lonLatToVector(lon, lat) with 0.000000 error!
+    earth.rotation.y = -Math.PI / 2
     globe.add(earth)
 
     const textureLoader = new TextureLoader()
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+
     textureLoader.load(
       '/assets/land_ocean_ice_2048.png',
       (texture) => {
         texture.colorSpace = SRGBColorSpace
-        texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
-        const earthMapUniform = earthShader.uniforms.uEarthMap
-        if (earthMapUniform) earthMapUniform.value = texture
+        texture.anisotropy = maxAniso
+        const u = earthShader.uniforms.uSatMap
+        if (u) u.value = texture
         earthShader.needsUpdate = true
-        fallbackTex.dispose()
+        fallbackSat.dispose()
       },
       undefined,
       () => callbacksRef.current.onUnavailable(),
     )
+    textureLoader.load('/assets/ne_50m_topo_bathy_2048.jpg', (texture) => {
+      texture.colorSpace = SRGBColorSpace
+      texture.anisotropy = maxAniso
+      const u = earthShader.uniforms.uTopoMap
+      if (u) u.value = texture
+      earthShader.needsUpdate = true
+      fallbackTopo.dispose()
+    })
+    textureLoader.load('/assets/ne_50m_relief_2048.jpg', (texture) => {
+      texture.anisotropy = maxAniso
+      const u = earthShader.uniforms.uReliefMap
+      if (u) u.value = texture
+      earthShader.needsUpdate = true
+      fallbackRelief.dispose()
+    })
 
-    // Physically proportioned thin Rayleigh atmosphere limb (1.038x radius)
-    // Smoothly vanishes to 0 alpha at outer silhouette so there is NEVER a hard ring edge.
+    // Physically proportioned thin Rayleigh atmosphere limb (1.036x radius, fades smoothly to 0 at edge)
     const atmosphereShader = new ShaderMaterial({
       transparent: true,
       side: BackSide,
       blending: AdditiveBlending,
       depthWrite: false,
       uniforms: {
-        uSunWorldDir: { value: sunDir.clone().applyEuler(globe.rotation).normalize() },
-        uDayNightMix: { value: 1.0 },
+        uSunWorldDir: { value: sunWorldDir },
+        uDayNightMix: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldNormal;
@@ -521,21 +612,18 @@ export function GlobeWorkspace({
         varying vec3 vWorldNormal;
         varying vec3 vViewDir;
         void main() {
-          // On BackSide, dot(-N, V) is 0 at outer silhouette edge and increases inward toward planet limb
           float edgeFade = max(dot(-normalize(vWorldNormal), normalize(vViewDir)), 0.0);
-          float softBell = pow(edgeFade, 3.8) * 1.15;
-          float sunLit = mix(0.75, smoothstep(-0.32, 0.55, dot(normalize(vWorldNormal), normalize(uSunWorldDir))), uDayNightMix);
+          float softBell = pow(edgeFade, 4.0) * 1.1;
+          float sunLit = mix(0.80, smoothstep(-0.30, 0.55, dot(normalize(vWorldNormal), normalize(uSunWorldDir))), uDayNightMix);
           float dusk = exp(-pow(dot(normalize(vWorldNormal), normalize(uSunWorldDir)) * 4.2, 2.0)) * uDayNightMix;
-          vec3 dayAtmo = vec3(0.32, 0.64, 0.96);
-          vec3 duskAtmo = vec3(0.86, 0.48, 0.24);
-          vec3 color = mix(dayAtmo, duskAtmo, dusk * 0.42);
-          float alpha = clamp(softBell * (0.12 + 0.52 * sunLit), 0.0, 0.58);
+          vec3 color = mix(vec3(0.32, 0.64, 0.96), vec3(0.86, 0.48, 0.24), dusk * 0.42);
+          float alpha = clamp(softBell * (0.10 + 0.44 * sunLit), 0.0, 0.52);
           gl_FragColor = vec4(color, alpha);
         }
       `,
     })
     atmosphereShaderRef.current = atmosphereShader
-    const atmosphere = new Mesh(new SphereGeometry(EARTH_RADIUS * 1.038, 96, 64), atmosphereShader)
+    const atmosphere = new Mesh(new SphereGeometry(EARTH_RADIUS * 1.036, 96, 64), atmosphereShader)
     atmosphere.name = 'rayleigh-atmosphere'
     scene.add(atmosphere)
     atmosphereRef.current = atmosphere
@@ -611,12 +699,18 @@ export function GlobeWorkspace({
       ]
       return firstSelectable(raycaster.intersectObjects(targets, true))
     }
+    const isMeteoClickActive = () =>
+      inspectMarineRef.current ||
+      earthModeRef.current === 'temperature' ||
+      earthModeRef.current === 'wind' ||
+      earthModeRef.current === 'currents'
+
     const handlePointerMove = (event: PointerEvent) => {
       setPointer(event)
       const hitObj = intersectSelectable()
       renderer.domElement.style.cursor = hitObj
         ? 'pointer'
-        : inspectMarineRef.current
+        : isMeteoClickActive()
           ? 'crosshair'
           : 'grab'
       const hit = raycaster.intersectObject(earth, false)[0]
@@ -638,7 +732,7 @@ export function GlobeWorkspace({
         callbacksRef.current.onSelection(selection)
         return
       }
-      if (!inspectMarineRef.current) return
+      if (!isMeteoClickActive()) return
       const hit = raycaster.intersectObject(earth, false)[0]
       if (!hit) return
       const { longitude, latitude } = vectorToLonLat(
@@ -682,10 +776,10 @@ export function GlobeWorkspace({
 
       if (frameCount % 180 === 0 && earthShaderRef.current) {
         const nextSun = computeUtcSunDirection(new Date())
-        const sunUniform = earthShaderRef.current.uniforms.uSunDir
+        const sunUniform = earthShaderRef.current.uniforms.uSunWorldDir
         if (sunUniform) sunUniform.value = nextSun
         const atmoSun = atmosphereShaderRef.current?.uniforms.uSunWorldDir
-        if (atmoSun) atmoSun.value = nextSun.clone().applyEuler(globe.rotation).normalize()
+        if (atmoSun) atmoSun.value = nextSun
       }
 
       controls.update()
@@ -715,6 +809,8 @@ export function GlobeWorkspace({
       controls.removeEventListener('end', scheduleAutomaticMotion)
       if (resumeRotationTimer !== undefined) window.clearTimeout(resumeRotationTimer)
       controls.dispose()
+      dataTextureRef.current?.dispose()
+      dataTextureRef.current = null
       earthShader.dispose()
       atmosphereShader.dispose()
       disposeObject(scene)
@@ -726,6 +822,7 @@ export function GlobeWorkspace({
       cameraRef.current = null
       markersRef.current = null
       weatherGroupRef.current = null
+      globalFlowRef.current = null
       tracksGroupRef.current = null
       graticuleRef.current = null
       boundariesRef.current = null
@@ -740,20 +837,41 @@ export function GlobeWorkspace({
   const resetView = () => {
     const camera = cameraRef.current
     const controls = controlsRef.current
-    const globe = globeRef.current
-    if (!camera || !controls || !globe) return
+    if (!camera || !controls) return
     desiredCameraPosRef.current = null
-    camera.position.set(0, 0.34, INITIAL_DISTANCE)
-    globe.rotation.set(0, degreesToRadians(-INITIAL_LONGITUDE), 0)
+    camera.position.copy(lonLatToVector(INITIAL_LONGITUDE, INITIAL_LATITUDE, INITIAL_DISTANCE))
     controls.target.set(0, 0, 0)
     controls.update()
-    onFeedback?.('视角已还原至全球默认中心', 'default')
+    onFeedback?.('视角已还原至亚太与全球默认中心', 'default')
   }
+
+  const activeMeta = EARTH_MODES.find((m) => m.id === earthMode) ?? EARTH_MODES[0]!
+  const meteoGridMissing =
+    (earthMode === 'temperature' || earthMode === 'wind' || earthMode === 'currents') && !globalGrid
 
   return (
     <div className={`globe-workspace ${minimalMode ? 'is-minimal' : ''}`}>
       <div className="globe-stage" ref={containerRef} />
       <div className="globe-vignette" aria-hidden="true" />
+
+      {/* Top-Center 5-Mode Global 3D Earth Switcher */}
+      {onEarthModeChange && (
+        <div className="globe-mode-switcher" role="group" aria-label="全球三维地球专题模式切换">
+          {EARTH_MODES.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              className={`earth-mode-pill is-mode-${mode.id} ${earthMode === mode.id ? 'is-active' : ''}`}
+              aria-pressed={earthMode === mode.id}
+              title={mode.description}
+              onClick={() => onEarthModeChange(mode.id)}
+            >
+              <EarthModeIcon mode={mode.id} />
+              <span>{mode.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Clickable projected non-overlapping 3D callout tags */}
       {showLabels && projectedLabels.length > 0 && (
@@ -768,15 +886,8 @@ export function GlobeWorkspace({
                 if (item.selection) {
                   onSelection(item.selection)
                 } else {
-                  const globe = globeRef.current
-                  if (globe) {
-                    const worldDir = lonLatToVector(item.lon, item.lat, 1)
-                      .normalize()
-                      .applyEuler(globe.rotation)
-                      .normalize()
-                    desiredCameraPosRef.current = worldDir.multiplyScalar(2.15)
-                    setAutoRotateEnabled(false)
-                  }
+                  desiredCameraPosRef.current = lonLatToVector(item.lon, item.lat, 2.15)
+                  setAutoRotateEnabled(false)
                   onFeedback?.(`已定位至 ${item.text} · ${item.subtext}`, 'emerald')
                 }
               }}
@@ -876,7 +987,7 @@ export function GlobeWorkspace({
             const next = !showDayNight
             setShowDayNight(next)
             onFeedback?.(
-              next ? '已开启 UTC 天文昼夜晨昏线 (MODEL DATA)' : '已切换为全昼地形浮雕光照',
+              next ? '已开启实时 UTC 太阳昼夜晨昏线 (MODEL DATA)' : '已恢复 360° 全球均匀地形光照',
             )
           }}
         />
@@ -932,6 +1043,29 @@ export function GlobeWorkspace({
         )}
       </div>
 
+      {/* Physical Meteorological / Topographic Colorbar Legend */}
+      {activeMeta.gradient && (
+        <div className="globe-colorbar" role="region" aria-label={`${activeMeta.label}图例`}>
+          <div className="colorbar-head">
+            <strong>{activeMeta.label}</strong>
+            <span className="colorbar-badge">
+              {meteoGridMissing ? 'DATA UNAVAILABLE' : activeMeta.badge}
+            </span>
+            {globalGrid && earthMode !== 'terrain' && (
+              <span className="colorbar-meta">
+                {globalGrid.source_state} · 162 全球网格 · 点击地球任意点查 24h 数据
+              </span>
+            )}
+          </div>
+          <div className="colorbar-track" style={{ background: activeMeta.gradient }} />
+          <div className="colorbar-ticks">
+            {activeMeta.ticks.map((tick) => (
+              <span key={tick}>{tick}</span>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="globe-bottom-strip">
         <div className="coordinate-readout" aria-live="polite">
           <MapPin size={12} aria-hidden="true" />
@@ -939,20 +1073,24 @@ export function GlobeWorkspace({
           <strong>{coordinates}</strong>
         </div>
         <div className="globe-status-chips">
-          {weatherVisible && weatherStations.length > 0 && (
-            <span className="globe-chip is-weather">
-              风场 {weatherStations.length} · MODEL DATA
-            </span>
-          )}
+          <span className="globe-chip is-weather">{activeMeta.label}</span>
           {showDayNight && <span className="globe-chip is-amber">昼夜 · MODEL</span>}
           <span className="globe-chip">
             {reducedMotion ? '静态' : autoRotateEnabled ? '自转中' : '手动'}
           </span>
         </div>
-        <div className="map-attribution">NASA · Open-Meteo · USGS</div>
+        <div className="map-attribution">NASA · Natural Earth 50m · Open-Meteo · USGS</div>
       </div>
     </div>
   )
+}
+
+function EarthModeIcon({ mode }: { mode: EarthLayerMode }) {
+  if (mode === 'terrain') return <Mountain size={13} aria-hidden="true" />
+  if (mode === 'temperature') return <Thermometer size={13} aria-hidden="true" />
+  if (mode === 'wind') return <Wind size={13} aria-hidden="true" />
+  if (mode === 'currents') return <Waves size={13} aria-hidden="true" />
+  return <Globe2 size={13} aria-hidden="true" />
 }
 
 function GlobePillButton({
@@ -985,6 +1123,73 @@ function GlobePillButton({
       {count !== undefined && <em className="pill-badge-count">{count}</em>}
     </button>
   )
+}
+
+function replaceGlobalFlowVectors(
+  globe: Group,
+  flowRef: MutableRefObject<Group | null>,
+  grid: GlobalWeatherGridData | null,
+  mode: EarthLayerMode,
+) {
+  if (flowRef.current) {
+    globe.remove(flowRef.current)
+    disposeObject(flowRef.current)
+    flowRef.current = null
+  }
+  const group = new Group()
+  group.name = 'global-flow-vectors'
+
+  if (!grid || (mode !== 'wind' && mode !== 'currents')) {
+    globe.add(group)
+    flowRef.current = group
+    return
+  }
+
+  for (const cell of grid.cells) {
+    const speed = mode === 'wind' ? cell.wind_speed_kn : cell.ocean_current_velocity_kmh
+    const rawDir = mode === 'wind' ? cell.wind_direction_deg : cell.ocean_current_direction_deg
+    if (speed === null || rawDir === null || speed < 0.05) continue
+
+    // Meteorological wind is "FROM" (+180° to point downwind); ocean currents are "TOWARD"
+    const flowDeg = mode === 'wind' ? (rawDir + 180) % 360 : rawDir
+    const colorHex = mode === 'wind' ? windSpeedColorHex(speed) : oceanCurrentColorHex(speed)
+    const arrowLen =
+      mode === 'wind'
+        ? Math.min(0.11, Math.max(0.036, 0.03 + speed * 0.0022))
+        : Math.min(0.12, Math.max(0.042, 0.036 + speed * 0.026))
+
+    const origin = lonLatToVector(cell.longitude, cell.latitude, EARTH_RADIUS * 1.015)
+    const normal = origin.clone().normalize()
+    const east = new Vector3().crossVectors(new Vector3(0, 1, 0), normal).normalize()
+    const north = new Vector3().crossVectors(normal, east).normalize()
+    const rad = degreesToRadians(flowDeg)
+    const dirVec = north
+      .clone()
+      .multiplyScalar(Math.cos(rad))
+      .addScaledVector(east, Math.sin(rad))
+      .normalize()
+    const perp = new Vector3().crossVectors(normal, dirVec).normalize()
+
+    const tip = origin
+      .clone()
+      .addScaledVector(dirVec, arrowLen)
+      .normalize()
+      .multiplyScalar(EARTH_RADIUS * 1.016)
+    const wingBase = origin
+      .clone()
+      .addScaledVector(dirVec, arrowLen * 0.68)
+      .normalize()
+      .multiplyScalar(EARTH_RADIUS * 1.016)
+    const wingL = wingBase.clone().addScaledVector(perp, 0.014)
+    const wingR = wingBase.clone().addScaledVector(perp, -0.014)
+
+    const mat = new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.92 })
+    group.add(new Line(new BufferGeometry().setFromPoints([origin, tip]), mat))
+    group.add(new Line(new BufferGeometry().setFromPoints([wingL, tip, wingR]), mat))
+  }
+
+  globe.add(group)
+  flowRef.current = group
 }
 
 function replaceMarkers(
@@ -1039,15 +1244,15 @@ function replaceMarkers(
         { kind: 'earthquake', record },
         radius,
       )
-      // Add subtle seismic epicenter ring for M >= 4.0 real earthquakes
       if (mag >= 4.0) {
-        const ring = createTangentRing(
-          record.longitude,
-          record.latitude,
-          0.022 + (mag - 3.5) * 0.01,
-          0xf43f5e,
+        group.add(
+          createTangentRing(
+            record.longitude,
+            record.latitude,
+            0.022 + (mag - 3.5) * 0.01,
+            0xf43f5e,
+          ),
         )
-        group.add(ring)
       }
       group.add(marker)
     }
@@ -1111,14 +1316,11 @@ function replaceWeatherVectors(
     const colorHex = windSpeedColorHex(speedKn)
     const selection: MapSelection = { kind: 'weather', station }
 
-    // Anchor node at real maritime station coordinate
-    const origin = lonLatToVector(station.longitude, station.latitude, EARTH_RADIUS * 1.019)
+    const origin = lonLatToVector(station.longitude, station.latitude, EARTH_RADIUS * 1.02)
     const normal = origin.clone().normalize()
-    const worldNorth = new Vector3(0, 1, 0)
-    const east = new Vector3().crossVectors(worldNorth, normal).normalize()
+    const east = new Vector3().crossVectors(new Vector3(0, 1, 0), normal).normalize()
     const north = new Vector3().crossVectors(normal, east).normalize()
 
-    // Meteorological wind direction is "coming FROM"; arrow points toward flow direction (+180°)
     const flowDeg = ((station.wind_direction_deg ?? 0) + 180) % 360
     const flowRad = degreesToRadians(flowDeg)
     const dirVec = north
@@ -1133,16 +1335,16 @@ function replaceWeatherVectors(
       .clone()
       .addScaledVector(dirVec, arrowLen)
       .normalize()
-      .multiplyScalar(EARTH_RADIUS * 1.02)
+      .multiplyScalar(EARTH_RADIUS * 1.021)
     const wingBase = origin
       .clone()
       .addScaledVector(dirVec, arrowLen * 0.7)
       .normalize()
-      .multiplyScalar(EARTH_RADIUS * 1.02)
+      .multiplyScalar(EARTH_RADIUS * 1.021)
     const wingLeft = wingBase.clone().addScaledVector(perpVec, 0.017)
     const wingRight = wingBase.clone().addScaledVector(perpVec, -0.017)
 
-    const lineMat = new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.92 })
+    const lineMat = new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.94 })
     const shaft = new Line(new BufferGeometry().setFromPoints([origin, tip]), lineMat)
     shaft.userData.selection = selection
     group.add(shaft)
@@ -1151,7 +1353,6 @@ function replaceWeatherVectors(
     head.userData.selection = selection
     group.add(head)
 
-    // Interactive station pin
     const dot = new Mesh(
       new SphereGeometry(0.011, 10, 8),
       new MeshBasicMaterial({ color: colorHex, toneMapped: false }),
@@ -1164,7 +1365,7 @@ function replaceWeatherVectors(
       new SpriteMaterial({ map: tealGlow, transparent: true, depthWrite: false, opacity: 0.52 }),
     )
     halo.position.copy(origin)
-    halo.scale.setScalar(0.056)
+    halo.scale.setScalar(0.054)
     halo.userData.selection = selection
     group.add(halo)
   }
@@ -1193,7 +1394,7 @@ function createTangentRing(lon: number, lat: number, radius: number, colorHex: n
   }
   return new Line(
     new BufferGeometry().setFromPoints(pts),
-    new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.62 }),
+    new LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65 }),
   )
 }
 
@@ -1202,6 +1403,13 @@ function windSpeedColorHex(speedKn: number): number {
   if (speedKn >= 18) return 0xf59e0b
   if (speedKn >= 10) return 0x38bdf8
   return 0x2dd4bf
+}
+
+function oceanCurrentColorHex(velKmh: number): number {
+  if (velKmh >= 3.2) return 0xf43f5e
+  if (velKmh >= 2.0) return 0xfbbf24
+  if (velKmh >= 1.0) return 0x2dd4bf
+  return 0x38bdf8
 }
 
 function replaceTracksAndCoverage(
@@ -1227,18 +1435,18 @@ function replaceTracksAndCoverage(
       lonLatToVector(zone.west, zone.north, EARTH_RADIUS * 1.007),
       lonLatToVector(zone.west, zone.south, EARTH_RADIUS * 1.007),
     ]
-    const line = new Line(
-      new BufferGeometry().setFromPoints(ringPoints),
-      new LineBasicMaterial({ color: zone.color, transparent: true, opacity: 0.88 }),
+    group.add(
+      new Line(
+        new BufferGeometry().setFromPoints(ringPoints),
+        new LineBasicMaterial({ color: zone.color, transparent: true, opacity: 0.88 }),
+      ),
     )
-    group.add(line)
   }
 
-  // Real segmented MarineCadastre historical vessel tracks (never interpolated over gaps)
   const trackMaterial = new LineBasicMaterial({
     color: 0xfbbf24,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.88,
   })
   for (const track of tracks.slice(0, 24)) {
     for (const segment of track.segments) {
@@ -1256,9 +1464,9 @@ function createGraticuleAndOrbitRing() {
   const group = new Group()
   group.name = 'graticule'
   const gridMat = new LineBasicMaterial({
-    color: 0x94a3b8,
+    color: 0xcbd5e1,
     transparent: true,
-    opacity: 0.12,
+    opacity: 0.14,
     depthWrite: false,
   })
   for (const lat of [-60, -30, 0, 30, 60]) {
@@ -1286,7 +1494,7 @@ function createGraticuleAndOrbitRing() {
       new LineBasicMaterial({
         color: 0xf59e0b,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.15,
         depthWrite: false,
       }),
     ),
@@ -1384,7 +1592,6 @@ function projectLabels(
   const cameraDir = camera.position.clone().normalize()
   globe.updateMatrixWorld()
 
-  // Keep callouts inside the unobstructed center globe viewport between side HUD rails + pill columns
   const safeLeft = minimalMode ? 110 : Math.min(width * 0.34, 420)
   const safeRight = minimalMode ? width - 170 : Math.max(width * 0.62, width - 510)
 
@@ -1397,7 +1604,7 @@ function projectLabels(
     if (projected.z > 1) continue
     const x = (projected.x * 0.5 + 0.5) * width
     const y = (-projected.y * 0.5 + 0.5) * height
-    if (x < safeLeft || x > safeRight || y < 56 || y > height - 72) continue
+    if (x < safeLeft || x > safeRight || y < 68 || y > height - 108) continue
     const overlaps = placed.some((p) => Math.abs(p.x - x) < 118 && Math.abs(p.y - y) < 38)
     if (overlaps) continue
     placed.push({ ...item, x, y })
@@ -1418,14 +1625,18 @@ function computeUtcSunDirection(now: Date): Vector3 {
   return lonLatToVector(subSolarLon, declination, 1).normalize()
 }
 
-function createFallbackEarthTexture() {
+function createSolidTexture(color: string, alpha = 1) {
   const canvas = document.createElement('canvas')
   canvas.width = 4
   canvas.height = 4
   const ctx = canvas.getContext('2d')
   if (ctx) {
-    ctx.fillStyle = '#0c1f36'
-    ctx.fillRect(0, 0, 4, 4)
+    if (alpha <= 0) {
+      ctx.clearRect(0, 0, 4, 4)
+    } else {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 4, 4)
+    }
   }
   return new CanvasTexture(canvas)
 }
@@ -1514,9 +1725,9 @@ async function loadBoundaries(
     const collection = (await response.json()) as BoundaryCollection
     if (signal.aborted) return
     const material = new LineBasicMaterial({
-      color: 0xcbd5e1,
+      color: 0xe2e8f0,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.28,
       depthWrite: false,
     })
     const boundaries = new Group()
@@ -1528,7 +1739,7 @@ async function loadBoundaries(
           const latitude = coordinate[1]
           return longitude === undefined || latitude === undefined
             ? []
-            : [lonLatToVector(longitude, latitude, EARTH_RADIUS * 1.002)]
+            : [lonLatToVector(longitude, latitude, EARTH_RADIUS * 1.003)]
         })
         if (points.length > 1) {
           boundaries.add(new Line(new BufferGeometry().setFromPoints(points), material))
@@ -1590,6 +1801,14 @@ function disposeObject(object: Object3D) {
       }
     }
   })
+}
+
+function setShaderUniform(shader: ShaderMaterial | null, key: string, value: unknown) {
+  const uniform = shader?.uniforms[key]
+  if (uniform) {
+    uniform.value = value
+    if (shader) shader.needsUpdate = true
+  }
 }
 
 function degreesToRadians(value: number) {

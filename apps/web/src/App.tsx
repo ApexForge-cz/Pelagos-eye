@@ -44,6 +44,7 @@ import { openLiveAisSocket } from './api/liveAisSocket'
 import { createInitialLiveAisState, reduceLiveAisEvent } from './api/liveAisState'
 import {
   loadCountryPorts,
+  loadGlobalWeatherGrid,
   loadMarineForecast,
   loadPointWeather,
   loadSpatialSnapshot,
@@ -51,6 +52,7 @@ import {
   refreshEarthquakesFeed,
   searchGlobalPorts,
   type EarthquakeRecord,
+  type GlobalWeatherGridData,
   type LayerLoadState,
   type MarineForecastRecord,
   type PointWeatherData,
@@ -60,7 +62,7 @@ import {
   type WeatherFieldData,
 } from './api/spatial'
 import { loadPlatformStatus, type PlatformStatus } from './api/status'
-import type { CameraTarget } from './components/GlobeWorkspace'
+import type { CameraTarget, EarthLayerMode } from './components/GlobeWorkspace'
 import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './components/HudCharts'
 import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
 import { LiveAisVesselInspector } from './components/LiveAisVesselInspector'
@@ -128,6 +130,8 @@ export function App() {
   const [pointWeather, setPointWeather] = useState<PointWeatherData | null>(null)
   const [pointWeatherLoading, setPointWeatherLoading] = useState(false)
   const [weatherField, setWeatherField] = useState<WeatherFieldData | null>(null)
+  const [globalGrid, setGlobalGrid] = useState<GlobalWeatherGridData | null>(null)
+  const [earthMode, setEarthMode] = useState<EarthLayerMode>('satellite')
 
   // Interactive Spatial Layers
   const [portsVisible, setPortsVisible] = useState(true)
@@ -193,17 +197,21 @@ export function App() {
     setSyncingFeeds(true)
     notify('正在向 USGS 地震局与 Open-Meteo 拉取最新官方数据…', 'teal')
     try {
-      const [eqReport, freshWeather] = await Promise.all([
+      const [eqReport, freshWeather, freshGlobal] = await Promise.all([
         refreshEarthquakesFeed('day'),
         loadWeatherField(true),
+        loadGlobalWeatherGrid(true),
       ])
       if (freshWeather && Array.isArray(freshWeather.stations)) {
         setWeatherField(freshWeather)
       }
+      if (freshGlobal && Array.isArray(freshGlobal.cells)) {
+        setGlobalGrid(freshGlobal)
+      }
       setRefreshKey((value) => value + 1)
       if (eqReport && freshWeather) {
         notify(
-          `官源同步成功：USGS 24h 地震 ${eqReport.records_accepted} 条 · 海洋风场 ${freshWeather.stations.length} 航道`,
+          `官源同步成功：USGS 24h 地震 ${eqReport.records_accepted} 条 · 全球气象网格 ${freshGlobal?.cells.length ?? 0} 点`,
           'emerald',
         )
       } else if (eqReport) {
@@ -348,8 +356,9 @@ export function App() {
       loadGeofences(controller.signal),
       loadIntelligencePresets(controller.signal),
       loadWeatherField(false, controller.signal),
+      loadGlobalWeatherGrid(false, controller.signal),
     ])
-      .then(([pSum, runs, hSum, hTracks, hCorr, risks, fences, presets, wField]) => {
+      .then(([pSum, runs, hSum, hTracks, hCorr, risks, fences, presets, wField, gGrid]) => {
         if (controller.signal.aborted) return
         setPortSummary(pSum)
         setIngestionRuns(runs)
@@ -361,6 +370,7 @@ export function App() {
         setGeofences(fences ?? [])
         setIntelPresets(presets ?? [])
         setWeatherField(wField && Array.isArray(wField.stations) ? wField : null)
+        setGlobalGrid(gGrid && Array.isArray(gGrid.cells) ? gGrid : null)
       })
       .catch(() => {
         // Optional analytical feeds degrade cleanly to DATA UNAVAILABLE.
@@ -943,6 +953,38 @@ export function App() {
                 ports={filteredPorts}
                 earthquakes={filteredEarthquakes}
                 weatherStations={weatherStations}
+                globalGrid={globalGrid}
+                earthMode={earthMode}
+                onEarthModeChange={(mode) => {
+                  setEarthMode(mode)
+                  const messages: Record<EarthLayerMode, { text: string; tone: ToastTone }> = {
+                    satellite: {
+                      text: '卫星地球：NASA Blue Marble + Natural Earth 50m 全球立体浮雕',
+                      tone: 'default',
+                    },
+                    terrain: {
+                      text: '全球地形：Natural Earth 1:50m 360° 陆地海拔与海底海沟/中脊测深图',
+                      tone: 'emerald',
+                    },
+                    temperature: {
+                      text: '全球温度：Open-Meteo 162 点实时全球气温热力场 (MODEL DATA · 点击查 24h)',
+                      tone: 'coral',
+                    },
+                    wind: {
+                      text: '全球气象：Open-Meteo 实时全球风速、云量与 162 点风向矢量 (MODEL DATA)',
+                      tone: 'teal',
+                    },
+                    currents: {
+                      text: '全球洋流：Open-Meteo Marine 全球表层洋流流速、流向与有效波高 (MODEL DATA)',
+                      tone: 'teal',
+                    },
+                  }
+                  const info = messages[mode]
+                  if (mode === 'temperature' || mode === 'wind' || mode === 'currents') {
+                    setTrendTab('weather')
+                  }
+                  notify(info.text, info.tone)
+                }}
                 portsVisible={portsVisible}
                 earthquakesVisible={earthquakesVisible}
                 weatherVisible={weatherVisible}
@@ -1522,30 +1564,40 @@ export function App() {
 
           <button
             type="button"
-            className={`module-card is-weather ${weatherVisible && inspectMarine ? 'is-active' : ''}`}
-            aria-pressed={weatherVisible && inspectMarine}
+            className={`module-card is-weather ${earthMode === 'temperature' || earthMode === 'wind' || earthMode === 'currents' ? 'is-active' : ''}`}
             onClick={() => {
               setActiveView('overview')
+              setSpatialMode('3d')
+              const nextMode: EarthLayerMode =
+                earthMode === 'temperature'
+                  ? 'wind'
+                  : earthMode === 'wind'
+                    ? 'currents'
+                    : 'temperature'
+              setEarthMode(nextMode)
               setWeatherVisible(true)
               setInspectMarine(true)
               setTrendTab('weather')
               setRankTab('weather')
-              if (maxWindStation) {
-                selectMapItem({ kind: 'weather', station: maxWindStation })
-              } else {
-                notify('海洋气象风场已开启：点击地球或地图任意海域查看 24h 风浪', 'teal')
-              }
+              notify(
+                nextMode === 'temperature'
+                  ? '已切换至全球温度地球（再点切换全球风场 / 全球洋流）'
+                  : nextMode === 'wind'
+                    ? '已切换至全球气象风场地球（再点切换全球洋流）'
+                    : '已切换至全球洋流与浪高地球（点击海域查 24h 数据）',
+                'teal',
+              )
             }}
           >
             <div className="module-card-head">
               <Wind size={15} className="kpi-ico is-teal" aria-hidden="true" />
-              <strong>海洋气象风场</strong>
+              <strong>全球气象与洋流</strong>
               <span className="content-pill is-model">MODEL DATA</span>
             </div>
             <p>
               {maxWindStation
-                ? `最高风速 ${maxWindStation.name} ${maxWindStation.wind_speed_kn?.toFixed(0) ?? '—'} kt · 点击海域查风浪`
-                : 'Open-Meteo 18 航道风向/浪高/海流矢量'}
+                ? `162 全球网格 · 最高风速 ${maxWindStation.name} ${maxWindStation.wind_speed_kn?.toFixed(0) ?? '—'} kt`
+                : 'Open-Meteo 全球温度 / 风场 / 洋流专题切换'}
             </p>
           </button>
 

@@ -4,6 +4,7 @@ import json
 import math
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -27,8 +28,43 @@ OPEN_METEO_WARNING = (
 
 FIELD_LIVE_TTL = timedelta(minutes=15)
 FIELD_CACHE_TTL = timedelta(minutes=60)
+GLOBAL_GRID_LIVE_TTL = timedelta(minutes=20)
+GLOBAL_GRID_CACHE_TTL = timedelta(minutes=90)
 POINT_CACHE_TTL = timedelta(minutes=10)
 MAX_POINT_CACHE_ENTRIES = 128
+
+# Uniform 9x18 (162-point) global WGS 84 meteorological and marine grid
+GLOBAL_GRID_LATS: tuple[float, ...] = (
+    -72.0,
+    -54.0,
+    -36.0,
+    -18.0,
+    0.0,
+    18.0,
+    36.0,
+    54.0,
+    72.0,
+)
+GLOBAL_GRID_LONS: tuple[float, ...] = (
+    -170.0,
+    -150.0,
+    -130.0,
+    -110.0,
+    -90.0,
+    -70.0,
+    -50.0,
+    -30.0,
+    -10.0,
+    10.0,
+    30.0,
+    50.0,
+    70.0,
+    90.0,
+    110.0,
+    130.0,
+    150.0,
+    170.0,
+)
 
 
 @dataclass(frozen=True)
@@ -134,6 +170,38 @@ class PointWeatherSnapshot:
     hours: tuple[PointWeatherHour, ...]
 
 
+@dataclass(frozen=True)
+class GlobalGridCell:
+    latitude: float
+    longitude: float
+    observed_at: str | None
+    temperature_2m_c: float | None
+    wind_speed_kn: float | None
+    wind_direction_deg: float | None
+    pressure_hpa: float | None
+    cloud_cover_pct: float | None
+    sea_surface_temperature_c: float | None
+    wave_height_m: float | None
+    wave_direction_deg: float | None
+    ocean_current_velocity_kmh: float | None
+    ocean_current_direction_deg: float | None
+
+
+@dataclass(frozen=True)
+class GlobalWeatherGridSnapshot:
+    generated_at: datetime
+    retrieved_at: datetime
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: tuple[str, ...]
+    latitudes: tuple[float, ...]
+    longitudes: tuple[float, ...]
+    cells: tuple[GlobalGridCell, ...]
+
+
 JsonFetcher = Callable[[str], Any]
 
 
@@ -162,6 +230,7 @@ class MarineWeatherFieldService:
         self._now = now or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
         self._cached_field: WeatherFieldSnapshot | None = None
+        self._cached_global_grid: GlobalWeatherGridSnapshot | None = None
         self._point_cache: dict[tuple[float, float], PointWeatherSnapshot] = {}
 
     def get_weather_field(self, *, force_refresh: bool = False) -> WeatherFieldSnapshot:
@@ -242,6 +311,136 @@ class MarineWeatherFieldService:
                 del self._point_cache[oldest_key]
             self._point_cache[key] = fresh
         return fresh
+
+    def get_global_grid(self, *, force_refresh: bool = False) -> GlobalWeatherGridSnapshot:
+        now = self._now()
+        with self._lock:
+            cached = self._cached_global_grid
+        if cached is not None and not force_refresh:
+            age = int(max(0.0, (now - cached.retrieved_at).total_seconds()))
+            if age <= GLOBAL_GRID_LIVE_TTL.total_seconds():
+                return GlobalWeatherGridSnapshot(
+                    generated_at=now,
+                    retrieved_at=cached.retrieved_at,
+                    content_label="MODEL DATA",
+                    source_state="LIVE",
+                    cache_age_seconds=None,
+                    attribution_text=cached.attribution_text,
+                    warning=cached.warning,
+                    source_urls=cached.source_urls,
+                    latitudes=cached.latitudes,
+                    longitudes=cached.longitudes,
+                    cells=cached.cells,
+                )
+
+        try:
+            fresh = self._fetch_global_grid(now)
+            with self._lock:
+                self._cached_global_grid = fresh
+            return fresh
+        except SourceDataUnavailableError:
+            if cached is not None:
+                age = int(max(0.0, (now - cached.retrieved_at).total_seconds()))
+                if age <= GLOBAL_GRID_CACHE_TTL.total_seconds():
+                    return GlobalWeatherGridSnapshot(
+                        generated_at=now,
+                        retrieved_at=cached.retrieved_at,
+                        content_label="MODEL DATA",
+                        source_state="CACHED",
+                        cache_age_seconds=age,
+                        attribution_text=cached.attribution_text,
+                        warning=cached.warning,
+                        source_urls=cached.source_urls,
+                        latitudes=cached.latitudes,
+                        longitudes=cached.longitudes,
+                        cells=cached.cells,
+                    )
+            raise
+
+    def _fetch_global_grid(self, now: datetime) -> GlobalWeatherGridSnapshot:
+        coords = [(lat, lon) for lat in GLOBAL_GRID_LATS for lon in GLOBAL_GRID_LONS]
+        lat_csv = ",".join(f"{lat:.1f}" for lat, _ in coords)
+        lon_csv = ",".join(f"{lon:.1f}" for _, lon in coords)
+
+        atm_url = f"{OPEN_METEO_WEATHER_URL}?" + urlencode(
+            {
+                "latitude": lat_csv,
+                "longitude": lon_csv,
+                "current": (
+                    "temperature_2m,wind_speed_10m,wind_direction_10m,pressure_msl,cloud_cover"
+                ),
+                "wind_speed_unit": "kn",
+                "timezone": "GMT",
+            }
+        )
+        mar_url = f"{OPEN_METEO_MARINE_URL}?" + urlencode(
+            {
+                "latitude": lat_csv,
+                "longitude": lon_csv,
+                "current": (
+                    "wave_height,wave_direction,sea_surface_temperature,"
+                    "ocean_current_velocity,ocean_current_direction"
+                ),
+                "timezone": "GMT",
+                "cell_selection": "sea",
+            }
+        )
+
+        def _safe_marine() -> list[dict[str, Any]] | None:
+            try:
+                raw_mar = self._fetcher(mar_url)
+                return _as_batch_list(raw_mar, len(coords))
+            except SourceDataUnavailableError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            atm_future = pool.submit(self._fetcher, atm_url)
+            mar_future = pool.submit(_safe_marine)
+            atm_raw = atm_future.result()
+            marine_items = mar_future.result()
+
+        atm_items = _as_batch_list(atm_raw, len(coords))
+
+        cells: list[GlobalGridCell] = []
+        for idx, (lat, lon) in enumerate(coords):
+            a_doc = atm_items[idx]
+            raw_a = a_doc.get("current")
+            a_cur: dict[str, Any] = raw_a if isinstance(raw_a, dict) else {}
+            m_doc: dict[str, Any] = marine_items[idx] if marine_items is not None else {}
+            raw_m = m_doc.get("current")
+            m_cur: dict[str, Any] = raw_m if isinstance(raw_m, dict) else {}
+            observed_at = _as_iso_utc(a_cur.get("time")) or _as_iso_utc(m_cur.get("time"))
+            cells.append(
+                GlobalGridCell(
+                    latitude=lat,
+                    longitude=lon,
+                    observed_at=observed_at,
+                    temperature_2m_c=_opt_float(a_cur.get("temperature_2m")),
+                    wind_speed_kn=_opt_float(a_cur.get("wind_speed_10m")),
+                    wind_direction_deg=_opt_float(a_cur.get("wind_direction_10m")),
+                    pressure_hpa=_opt_float(a_cur.get("pressure_msl")),
+                    cloud_cover_pct=_opt_float(a_cur.get("cloud_cover")),
+                    sea_surface_temperature_c=_opt_float(m_cur.get("sea_surface_temperature")),
+                    wave_height_m=_opt_float(m_cur.get("wave_height")),
+                    wave_direction_deg=_opt_float(m_cur.get("wave_direction")),
+                    ocean_current_velocity_kmh=_opt_float(m_cur.get("ocean_current_velocity")),
+                    ocean_current_direction_deg=_opt_float(m_cur.get("ocean_current_direction")),
+                )
+            )
+
+        return GlobalWeatherGridSnapshot(
+            generated_at=now,
+            retrieved_at=now,
+            content_label="MODEL DATA",
+            source_state="LIVE",
+            cache_age_seconds=None,
+            attribution_text=OPEN_METEO_ATTRIBUTION,
+            warning=OPEN_METEO_WARNING,
+            source_urls=(OPEN_METEO_WEATHER_URL, OPEN_METEO_MARINE_URL),
+            latitudes=GLOBAL_GRID_LATS,
+            longitudes=GLOBAL_GRID_LONS,
+            cells=tuple(cells),
+        )
 
     def _fetch_weather_field(self, now: datetime) -> WeatherFieldSnapshot:
         lat_csv = ",".join(f"{s.latitude:.4f}" for s in MARITIME_WEATHER_STATIONS)

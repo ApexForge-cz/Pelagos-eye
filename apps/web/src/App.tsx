@@ -47,13 +47,24 @@ import {
   fetchFintrafficAis,
   fetchGdacsHazards,
   fetchMaritimeCorridors,
+  fetchRealShipVoyages,
+  fetchSubmarineCables,
   type FintrafficAisResponse,
   type FintrafficVessel,
   type GdacsHazardEvent,
   type GdacsHazardResponse,
   type MaritimeCorridor,
   type MaritimeCorridorsResponse,
+  type RealShipVoyage,
+  type RealShipVoyagesResponse,
+  type SubmarineCable,
+  type SubmarineCablesResponse,
 } from './api/maritimeLive'
+import {
+  fetchLiveSatellites,
+  type SatelliteOrbitRecord,
+  type SatellitesSnapshotResponse,
+} from './api/space'
 import {
   loadCountryPorts,
   loadGlobalWeatherGrid,
@@ -106,10 +117,12 @@ type ActiveView = 'overview' | 'history' | 'risk' | 'intelligence' | 'data'
 type TrendTab = 'weather' | 'history' | 'seismic'
 type RankTab =
   | 'viewport'
+  | 'satellites'
+  | 'voyages'
   | 'flights'
   | 'corridors'
+  | 'cables'
   | 'hazards'
-  | 'portcalls'
   | 'weather'
   | 'seismic'
   | 'countries'
@@ -164,15 +177,22 @@ export function App() {
   const [flightsVisible, setFlightsVisible] = useState(true)
   const [hazardsVisible, setHazardsVisible] = useState(true)
   const [corridorsVisible, setCorridorsVisible] = useState(true)
+  const [satellitesVisible, setSatellitesVisible] = useState(true)
+  const [voyagesVisible, setVoyagesVisible] = useState(true)
+  const [cablesVisible, setCablesVisible] = useState(true)
+  const [tourActive, setTourActive] = useState(false)
   const [inspectMarine, setInspectMarine] = useState(false)
   const [spatialMode, setSpatialMode] = useState<SpatialMode>(initialSpatialMode)
   const [rendererNotice, setRendererNotice] = useState<string | null>(null)
 
-  // Multi-domain real live feeds (isolated aviation + GDACS + Fintraffic keyless AIS + shipping corridors)
+  // Multi-domain real live feeds (isolated aviation + space orbits + GDACS + Fintraffic AIS/voyages + submarine cables + corridors)
   const [flightsData, setFlightsData] = useState<LiveFlightsResponse | null>(null)
   const [hazardsData, setHazardsData] = useState<GdacsHazardResponse | null>(null)
   const [fintrafficData, setFintrafficData] = useState<FintrafficAisResponse | null>(null)
   const [corridorsData, setCorridorsData] = useState<MaritimeCorridorsResponse | null>(null)
+  const [satellitesData, setSatellitesData] = useState<SatellitesSnapshotResponse | null>(null)
+  const [voyagesData, setVoyagesData] = useState<RealShipVoyagesResponse | null>(null)
+  const [cablesData, setCablesData] = useState<SubmarineCablesResponse | null>(null)
   const [multiSelection, setMultiSelection] = useState<MultiDomainSelection | null>(null)
 
   // Phase 4/5/6/8/B3 real backend analytical states
@@ -245,6 +265,9 @@ export function App() {
         freshHazards,
         freshFintraffic,
         freshCorridors,
+        freshSatellites,
+        freshVoyages,
+        freshCables,
       ] = await Promise.all([
         refreshEarthquakesFeed('day'),
         loadWeatherField(true),
@@ -253,6 +276,9 @@ export function App() {
         fetchGdacsHazards({ refresh: true }).catch(() => null),
         fetchFintrafficAis({ refresh: true, limit: 400 }).catch(() => null),
         fetchMaritimeCorridors().catch(() => null),
+        fetchLiveSatellites({ refresh: true }).catch(() => null),
+        fetchRealShipVoyages({ refresh: true }).catch(() => null),
+        fetchSubmarineCables({ refresh: true }).catch(() => null),
       ])
       if (freshWeather && Array.isArray(freshWeather.stations)) {
         setWeatherField(freshWeather)
@@ -266,6 +292,10 @@ export function App() {
         setFintrafficData(freshFintraffic)
       if (freshCorridors && Array.isArray(freshCorridors.corridors))
         setCorridorsData(freshCorridors)
+      if (freshSatellites && Array.isArray(freshSatellites.satellites))
+        setSatellitesData(freshSatellites)
+      if (freshVoyages && Array.isArray(freshVoyages.voyages)) setVoyagesData(freshVoyages)
+      if (freshCables && Array.isArray(freshCables.cables)) setCablesData(freshCables)
       setRefreshKey((value) => value + 1)
       if (eqReport && freshWeather) {
         notify(
@@ -458,6 +488,75 @@ export function App() {
     [corridorsData, focusCoordinate, notify],
   )
 
+  const selectSatellite = useCallback(
+    (satellite: SatelliteOrbitRecord) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setTourActive(false)
+      setMultiSelection({
+        kind: 'satellite',
+        satellite,
+        sourceState: satellitesData?.source_state ?? 'LIVE',
+        attribution: satellitesData?.attribution_text ?? 'CelesTrak NORAD GP Ephemeris',
+      })
+      focusCoordinate(satellite.longitude, satellite.latitude, satellite.display_name, 3.28, false)
+      notify(
+        `在轨航天器：${satellite.display_name} · 高度 ${Math.round(satellite.altitude_km)} km · 速度 ${satellite.velocity_kms.toFixed(2)} km/s`,
+        'default',
+      )
+    },
+    [focusCoordinate, notify, satellitesData],
+  )
+
+  const selectRealVoyage = useCallback(
+    (voyage: RealShipVoyage) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setTourActive(false)
+      setMultiSelection({
+        kind: 'voyage',
+        voyage,
+        sourceState: voyagesData?.source_state ?? 'LIVE',
+        attribution:
+          voyagesData?.attribution_text ??
+          'Fintraffic (CC BY 4.0) 实船靠港计划 + UNECE UN/LOCODE 真实港口坐标',
+      })
+      const mid = voyage.waypoints[Math.floor(voyage.waypoints.length / 2)]
+      if (mid) focusCoordinate(mid.longitude, mid.latitude, voyage.vessel_name, 2.08, false)
+      const chain = voyage.stops.map((s) => s.un_locode).join(' → ')
+      notify(`真实单船航次：${voyage.vessel_name} (${chain})`, 'emerald')
+    },
+    [focusCoordinate, notify, voyagesData],
+  )
+
+  const selectSubmarineCable = useCallback(
+    (cable: SubmarineCable) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setTourActive(false)
+      setMultiSelection({
+        kind: 'cable',
+        cable,
+        sourceState: cablesData?.source_state ?? 'LIVE',
+        attribution: cablesData?.attribution_text ?? 'TeleGeography Submarine Cable Map',
+      })
+      const firstSeg = cable.segments[0]
+      const mid = firstSeg?.[Math.floor(firstSeg.length / 2)]
+      if (mid) focusCoordinate(mid.longitude, mid.latitude, cable.name, 2.55, false)
+      notify(
+        `海底光缆干线：${cable.name}（约 ${cable.length_km_est.toLocaleString()} km · ${cable.segments.length} 段）`,
+        'coral',
+      )
+    },
+    [cablesData, focusCoordinate, notify],
+  )
+
   const selectSpatialMode = useCallback(
     (mode: SpatialMode) => {
       setRendererNotice(null)
@@ -563,6 +662,21 @@ export function App() {
         if (!controller.signal.aborted && Array.isArray(data.flights)) setFlightsData(data)
       })
       .catch(() => {})
+    void fetchLiveSatellites({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.satellites)) setSatellitesData(data)
+      })
+      .catch(() => {})
+    void fetchRealShipVoyages({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.voyages)) setVoyagesData(data)
+      })
+      .catch(() => {})
+    void fetchSubmarineCables({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.cables)) setCablesData(data)
+      })
+      .catch(() => {})
 
     return () => controller.abort()
   }, [refreshKey])
@@ -594,10 +708,15 @@ export function App() {
           .catch(() => {})
       }
 
-      // Every 2 min: also refresh keyless Fintraffic Baltic live AIS & port calls
+      // Every 2 min: also refresh keyless Fintraffic Baltic live AIS & real single-ship voyages
       void fetchFintrafficAis({ limit: 400 })
         .then((data) => {
           if (Array.isArray(data.vessels)) setFintrafficData(data)
+        })
+        .catch(() => {})
+      void fetchRealShipVoyages()
+        .then((data) => {
+          if (Array.isArray(data.voyages)) setVoyagesData(data)
         })
         .catch(() => {})
 
@@ -611,7 +730,7 @@ export function App() {
           .catch(() => {})
       }
 
-      // Every 10 min (tick 5, 10, 15...): refresh Open-Meteo global grid, GDACS hazards & corridors
+      // Every 10 min (tick 5, 10, 15...): refresh Open-Meteo global grid, GDACS hazards, corridors & satellites
       if (tickCount % 5 === 0) {
         void Promise.all([loadWeatherField(true), loadGlobalWeatherGrid(true)])
           .then(([wField, gGrid]) => {
@@ -629,11 +748,101 @@ export function App() {
             if (Array.isArray(data.corridors)) setCorridorsData(data)
           })
           .catch(() => {})
+        void fetchLiveSatellites({ refresh: false })
+          .then((data) => {
+            if (Array.isArray(data.satellites)) setSatellitesData(data)
+          })
+          .catch(() => {})
       }
     }, 120_000)
 
     return () => window.clearInterval(intervalId)
   }, [autoRefreshEnabled, bounds])
+
+  // Guided Global Auto-Tour (cycles smoothly across live planetary hotspots; immediately yields to manual drag/wheel)
+  useEffect(() => {
+    if (!tourActive) return
+    const tiangong = satellitesData?.satellites.find(
+      (s) => s.object_name.includes('TIANHE') || s.category === 'station',
+    )
+    const activeHazard = hazardsData?.events[0]
+    const firstVoyage = voyagesData?.voyages[0]
+    const firstVoyMid = firstVoyage?.waypoints[Math.floor(firstVoyage.waypoints.length / 2)]
+
+    const stops: Array<{ lon: number; lat: number; dist: number; label: string; desc: string }> = [
+      {
+        lon: tiangong?.longitude ?? 116.0,
+        lat: tiangong?.latitude ?? 30.0,
+        dist: 3.1,
+        label: tiangong ? `在轨航天器 · ${tiangong.display_name}` : '近地轨道卫星网',
+        desc: tiangong
+          ? `巡航 1/7：飞掠 ${tiangong.display_name}（轨高 ${Math.round(tiangong.altitude_km)} km）`
+          : '巡航 1/7：近地轨道真实在轨卫星与空间站（CelesTrak NORAD）',
+      },
+      {
+        lon: firstVoyMid?.longitude ?? 22.5,
+        lat: firstVoyMid?.latitude ?? 59.5,
+        dist: 2.1,
+        label: '波罗的海实船航次与 AIS',
+        desc: firstVoyage
+          ? `巡航 2/7：波罗的海真实单船航次 · ${firstVoyage.vessel_name}（Fintraffic）`
+          : '巡航 2/7：芬兰湾与波罗的海实时船舶与实船航次',
+      },
+      {
+        lon: activeHazard?.longitude ?? 138.0,
+        lat: activeHazard?.latitude ?? 34.0,
+        dist: 2.35,
+        label: activeHazard ? activeHazard.name : '环太平洋地震与灾情带',
+        desc: activeHazard
+          ? `巡航 3/7：GDACS 活跃预警 · ${activeHazard.name}`
+          : '巡航 3/7：环太平洋 USGS 24h 实时地震与气象监测带',
+      },
+      {
+        lon: 119.0,
+        lat: 25.0,
+        dist: 2.35,
+        label: '东亚空海走廊',
+        desc: '巡航 4/7：东亚国际实测 ADS-B 航班与远东干线航道',
+      },
+      {
+        lon: 38.0,
+        lat: 21.0,
+        dist: 2.4,
+        label: '红海苏伊士海底光缆与航运咽喉',
+        desc: '巡航 5/7：红海与苏伊士运河 · 洲际海底光缆与欧亚主干航道',
+      },
+      {
+        lon: 103.8,
+        lat: 1.3,
+        dist: 2.25,
+        label: '马六甲海峡与新加坡枢纽',
+        desc: '巡航 6/7：马六甲海峡 · 全球港口网络与实时海况监测',
+      },
+      {
+        lon: -90.0,
+        lat: 28.8,
+        dist: 2.25,
+        label: '美国墨西哥湾历史 AIS',
+        desc: '巡航 7/7：美国墨西哥湾 MarineCadastre 历史航迹与风场',
+      },
+    ]
+
+    let idx = 0
+    const visit = (stepIdx: number) => {
+      const s = stops[stepIdx % stops.length]!
+      focusCoordinate(s.lon, s.lat, s.label, s.dist, false)
+      notify(s.desc, 'teal')
+    }
+
+    visit(idx)
+    const timerId = window.setInterval(() => {
+      if (document.hidden) return
+      idx = (idx + 1) % stops.length
+      visit(idx)
+    }, 7500)
+
+    return () => window.clearInterval(timerId)
+  }, [tourActive, focusCoordinate, notify, satellitesData, hazardsData, voyagesData])
 
   // Bounded spatial viewport snapshot (ports + earthquakes)
   useEffect(() => {
@@ -1374,6 +1583,56 @@ export function App() {
                   )
                 }}
                 onCorridorSelection={selectMaritimeCorridor}
+                satellites={satellitesData?.satellites ?? []}
+                satellitesVisible={satellitesVisible}
+                onToggleSatellites={() => {
+                  const next = !satellitesVisible
+                  setSatellitesVisible(next)
+                  notify(
+                    next
+                      ? `在轨卫星与空间站图层已开启 (${satellitesData?.total_satellites ?? 0} 颗 · CelesTrak NORAD)`
+                      : '在轨卫星图层已隐藏',
+                    next ? 'default' : 'default',
+                  )
+                }}
+                onSatelliteSelection={selectSatellite}
+                voyages={voyagesData?.voyages ?? []}
+                voyagesVisible={voyagesVisible}
+                onToggleVoyages={() => {
+                  const next = !voyagesVisible
+                  setVoyagesVisible(next)
+                  if (next) focusCoordinate(22.5, 59.5, '波罗的海实船航次', 2.1, false)
+                  notify(
+                    next
+                      ? `真实单船航次已开启 (${voyagesData?.total_voyages ?? 0} 条 Fintraffic 靠港链路)`
+                      : '真实单船航次已隐藏',
+                    next ? 'emerald' : 'default',
+                  )
+                }}
+                onVoyageSelection={selectRealVoyage}
+                cables={cablesData?.cables ?? []}
+                cablesVisible={cablesVisible}
+                onToggleCables={() => {
+                  const next = !cablesVisible
+                  setCablesVisible(next)
+                  notify(
+                    next
+                      ? `全球海底光缆网络已开启 (${cablesData?.returned_cables ?? 0} / ${cablesData?.total_catalog_cables ?? 0} 条 · TeleGeography)`
+                      : '全球海底光缆网络已隐藏',
+                    next ? 'coral' : 'default',
+                  )
+                }}
+                tourActive={tourActive}
+                onToggleTour={() => {
+                  setTourActive((prev) => {
+                    const next = !prev
+                    if (!next) notify('已暂停全球自动巡航（可自由拖拽观察）', 'default')
+                    return next
+                  })
+                }}
+                onUserInteract={() => {
+                  setTourActive((prev) => (prev ? false : prev))
+                }}
                 cameraTarget={cameraTarget}
                 onFeedback={notify}
               />
@@ -1481,67 +1740,37 @@ export function App() {
                 </div>
               </section>
 
-              {/* Card 3: Ranked Top-5, Weather Stations & Accessible Viewport Records */}
+              {/* Card 3: Ranked Top-5, Multi-Domain Feeds & Accessible Viewport Records */}
               <section className="hud-card is-grow">
-                <div className="hud-card-head">
-                  <h2>港航热点清单</h2>
-                  <div className="mini-tabs" role="group" aria-label="清单视图切换">
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'viewport' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('viewport')}
-                    >
-                      视口
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'flights' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('flights')}
-                    >
-                      航班
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'corridors' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('corridors')}
-                    >
-                      航道
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'hazards' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('hazards')}
-                    >
-                      灾情
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'portcalls' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('portcalls')}
-                    >
-                      靠港
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'weather' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('weather')}
-                    >
-                      风场
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'seismic' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('seismic')}
-                    >
-                      地震
-                    </button>
-                    <button
-                      type="button"
-                      className={`mini-tab ${rankTab === 'countries' ? 'is-active' : ''}`}
-                      onClick={() => setRankTab('countries')}
-                    >
-                      国家
-                    </button>
+                <div className="hud-card-head is-stacked">
+                  <div className="hud-card-title-row">
+                    <h2>全球实时热点清单</h2>
+                    <span className="bounds-tag">点击直飞</span>
+                  </div>
+                  <div className="mini-tabs is-wrap" role="group" aria-label="清单视图切换">
+                    {(
+                      [
+                        { id: 'viewport', label: '视口' },
+                        { id: 'satellites', label: '卫星' },
+                        { id: 'voyages', label: '航次' },
+                        { id: 'flights', label: '航班' },
+                        { id: 'corridors', label: '航道' },
+                        { id: 'cables', label: '光缆' },
+                        { id: 'hazards', label: '灾情' },
+                        { id: 'weather', label: '风场' },
+                        { id: 'seismic', label: '地震' },
+                        { id: 'countries', label: '国家' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className={`mini-tab ${rankTab === tab.id ? 'is-active' : ''}`}
+                        onClick={() => setRankTab(tab.id)}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1561,7 +1790,75 @@ export function App() {
                   </div>
                 )}
 
-                {rankTab === 'flights' ? (
+                {rankTab === 'satellites' ? (
+                  satellitesData && satellitesData.satellites.length > 0 ? (
+                    <div className="ranked-list">
+                      {satellitesData.satellites.map((sat, idx) => (
+                        <button
+                          key={sat.norad_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectSatellite(sat)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {sat.category === 'station' ? '站' : idx + 1}
+                          </span>
+                          <strong>{sat.display_name}</strong>
+                          <span>{Math.round(sat.altitude_km)} km</span>
+                          <small>{sat.velocity_kms.toFixed(1)} km/s</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步 CelesTrak NORAD 真实在轨卫星星历…</p>
+                  )
+                ) : rankTab === 'voyages' ? (
+                  voyagesData && voyagesData.voyages.length > 0 ? (
+                    <div className="ranked-list">
+                      {voyagesData.voyages.slice(0, 12).map((voy, idx) => (
+                        <button
+                          key={voy.voyage_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectRealVoyage(voy)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>{voy.vessel_name}</strong>
+                          <span>
+                            {voy.stops[0]?.un_locode}→{voy.stops[voy.stops.length - 1]?.un_locode}
+                          </span>
+                          <small>{voy.distance_nm} NM</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步 Fintraffic 实船靠港与航次路径…</p>
+                  )
+                ) : rankTab === 'cables' ? (
+                  cablesData && cablesData.cables.length > 0 ? (
+                    <div className="ranked-list">
+                      {cablesData.cables.slice(0, 14).map((cab, idx) => (
+                        <button
+                          key={cab.cable_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectSubmarineCable(cab)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>{cab.name}</strong>
+                          <span>{cab.length_km_est.toLocaleString()} km</span>
+                          <small>{cab.segments.length} 段</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步 TeleGeography 全球海底光缆网络…</p>
+                  )
+                ) : rankTab === 'flights' ? (
                   flightsData && flightsData.flights.length > 0 ? (
                     <div className="ranked-list">
                       {flightsData.flights.slice(0, 10).map((fl, idx) => (
@@ -1653,49 +1950,6 @@ export function App() {
                     </div>
                   ) : (
                     <p className="record-state">当前无活跃 GDACS 热带气旋/海啸/洪水预警</p>
-                  )
-                ) : rankTab === 'portcalls' ? (
-                  fintrafficData && fintrafficData.port_calls.length > 0 ? (
-                    <div className="ranked-list">
-                      {fintrafficData.port_calls.slice(0, 10).map((pc, idx) => (
-                        <button
-                          key={pc.port_call_id}
-                          type="button"
-                          className="ranked-row is-clickable"
-                          onClick={() => {
-                            const matched = pc.mmsi
-                              ? fintrafficData.vessels.find((v) => v.mmsi === pc.mmsi)
-                              : undefined
-                            if (matched) {
-                              selectFintrafficVessel(matched)
-                            } else {
-                              focusCoordinate(
-                                24.95,
-                                60.16,
-                                `${pc.vessel_name} · ${pc.port_to_visit}`,
-                                2.0,
-                              )
-                              notify(
-                                `Fintraffic 靠港计划：${pc.vessel_name} (${pc.prev_port ?? '—'} → ${pc.port_to_visit})`,
-                                'emerald',
-                              )
-                            }
-                          }}
-                        >
-                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
-                            {idx + 1}
-                          </span>
-                          <strong>{pc.vessel_name}</strong>
-                          <span>{pc.port_to_visit}</span>
-                          <small>
-                            {pc.prev_port ? `${pc.prev_port}→` : ''}
-                            {pc.next_port ?? pc.nationality ?? 'FI'}
-                          </small>
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="record-state">正在同步芬兰交通部 Fintraffic 实时靠港计划…</p>
                   )
                 ) : rankTab === 'countries' ? (
                   portSummary ? (

@@ -18,6 +18,7 @@ export default defineConfig({
       '/ocean': apiTarget,
       '/ports': apiTarget,
       '/risk': apiTarget,
+      '/space': apiTarget,
       '/system': apiTarget,
     },
   },

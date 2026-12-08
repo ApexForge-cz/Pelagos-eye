@@ -3,11 +3,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
 
+from oceanscope_api.db.session import get_session
 from oceanscope_api.fintraffic.service import (
     FintrafficAisService,
     get_fintraffic_ais_service,
 )
+from oceanscope_api.fintraffic.voyages import build_real_ship_voyages_snapshot
 
 router = APIRouter(prefix="/ais", tags=["fintraffic-ais"])
 
@@ -96,4 +99,80 @@ def get_fintraffic_live_ais(
         port_calls=[
             FintrafficPortCallResponse.model_validate(item) for item in snapshot.port_calls
         ],
+    )
+
+
+class PortStopPointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    un_locode: str
+    name: str
+    country_code: str
+    latitude: float
+    longitude: float
+    role: Literal["previous", "visiting", "next"]
+
+
+class VoyageWaypointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+
+
+class RealShipVoyageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    voyage_id: str
+    vessel_name: str
+    mmsi: str | None
+    imo: int | None
+    nationality: str | None
+    ship_type_label: str | None
+    sog_kn: float | None
+    cog_deg: float | None
+    live_latitude: float | None
+    live_longitude: float | None
+    port_call_timestamp: str | None
+    stops: list[PortStopPointResponse]
+    waypoints: list[VoyageWaypointResponse]
+    distance_nm: int
+
+
+class RealShipVoyagesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    content_label: Literal["DERIVED"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    coverage: str
+    warning: str
+    total_voyages: int
+    voyages: list[RealShipVoyageResponse]
+
+
+@router.get("/voyages", response_model=RealShipVoyagesResponse)
+def get_real_ship_voyages(
+    service: Annotated[FintrafficAisService, Depends(get_fintraffic_dependency)],
+    session: Annotated[Session, Depends(get_session)],
+    refresh: bool = False,
+) -> RealShipVoyagesResponse:
+    """Return real active single-ship multi-port voyages joined with UN/LOCODE ports."""
+    snapshot = build_real_ship_voyages_snapshot(
+        fintraffic_service=service,
+        session=session,
+        force_refresh=refresh,
+    )
+    return RealShipVoyagesResponse(
+        generated_at=snapshot.generated_at,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        coverage=snapshot.coverage,
+        warning=snapshot.warning,
+        total_voyages=snapshot.total_voyages,
+        voyages=[RealShipVoyageResponse.model_validate(item) for item in snapshot.voyages],
     )

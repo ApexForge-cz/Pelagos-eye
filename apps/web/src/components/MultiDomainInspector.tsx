@@ -1,5 +1,12 @@
 import type { LiveAircraftRecord } from '../api/aviation'
-import type { FintrafficVessel, GdacsHazardEvent, MaritimeCorridor } from '../api/maritimeLive'
+import type {
+  FintrafficVessel,
+  GdacsHazardEvent,
+  MaritimeCorridor,
+  RealShipVoyage,
+  SubmarineCable,
+} from '../api/maritimeLive'
+import type { SatelliteOrbitRecord } from '../api/space'
 import {
   ALERT_LEVEL_ZH,
   HAZARD_TYPE_ZH,
@@ -25,6 +32,9 @@ export type MultiDomainSelection =
       coverage: string
     }
   | { kind: 'corridor'; corridor: MaritimeCorridor; weatherState: string; attribution: string }
+  | { kind: 'satellite'; satellite: SatelliteOrbitRecord; sourceState: string; attribution: string }
+  | { kind: 'voyage'; voyage: RealShipVoyage; sourceState: string; attribution: string }
+  | { kind: 'cable'; cable: SubmarineCable; sourceState: string; attribution: string }
 
 interface MultiDomainInspectorProps {
   selection: MultiDomainSelection
@@ -316,6 +326,227 @@ export function MultiDomainInspector({
         <p className="detail-provenance">
           <strong>官方来源：</strong>
           {selection.attribution}。覆盖芬兰水域、芬兰湾与波罗的海接收网，区外标注 NO COVERAGE。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'satellite') {
+    const { satellite } = selection
+    const catZh =
+      satellite.category === 'station'
+        ? '载人空间站'
+        : satellite.category === 'ocean'
+          ? '海洋遥感测高卫星'
+          : '极轨气象观测卫星'
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">近地空间卫星轨道 · {catZh}</span>
+            <h3>{satellite.display_name}</h3>
+          </div>
+          <span className="content-pill is-model">MODEL DATA</span>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>官方目标名 / NORAD 编号 / 国际代号</dt>
+            <dd>
+              {satellite.object_name} · NORAD #{satellite.norad_id}
+              {satellite.object_id ? ` · ${satellite.object_id}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>实时推演星下点坐标 (WGS 84)</dt>
+            <dd>
+              {satellite.latitude.toFixed(3)}°, {satellite.longitude.toFixed(3)}°
+            </dd>
+          </div>
+          <div>
+            <dt>轨道高度 / 飞行速度</dt>
+            <dd>
+              {satellite.altitude_km.toFixed(1)} 公里 · {satellite.velocity_kms.toFixed(2)} 公里/秒
+            </dd>
+          </div>
+          <div>
+            <dt>轨道倾角 / 绕地周期</dt>
+            <dd>
+              {satellite.inclination_deg.toFixed(2)}° · 约 {satellite.period_minutes.toFixed(1)}{' '}
+              分钟/圈（日绕 {satellite.mean_motion_rev_day.toFixed(2)} 圈）
+            </dd>
+          </div>
+          <div>
+            <dt>GP 星历历元 (UTC)</dt>
+            <dd>{satellite.epoch.slice(0, 19).replace('T', ' ')}</dd>
+          </div>
+        </dl>
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() =>
+              onFocusCoordinate(
+                satellite.longitude,
+                satellite.latitude,
+                satellite.display_name,
+                2.35,
+              )
+            }
+          >
+            定位卫星星下点
+          </button>
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方星历来源：</strong>
+          {selection.attribution}（{selection.sourceState}）。基于开普勒 + J2
+          摄动模型实时推演，仅供宏观态势展示。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'voyage') {
+    const { voyage } = selection
+    const first = voyage.stops[0]
+    const last = voyage.stops[voyage.stops.length - 1]
+    const focusLon = voyage.live_longitude ?? first?.longitude ?? 24.95
+    const focusLat = voyage.live_latitude ?? first?.latitude ?? 60.16
+    const shipTypeZh = voyage.ship_type_label
+      ? (SHIP_TYPE_ZH[voyage.ship_type_label] ?? voyage.ship_type_label)
+      : '商业船舶'
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">DERIVED · 单船真实挂靠航次</span>
+            <h3>{voyage.vessel_name}</h3>
+          </div>
+          <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <div className="flight-route-banner">
+          <div className="flight-airport">
+            <strong>{first?.un_locode ?? '起航港'}</strong>
+            <span>{first?.name ?? '—'}</span>
+          </div>
+          <span className="flight-arrow" aria-hidden="true">
+            🚢 ───▶
+          </span>
+          <div className="flight-airport is-right">
+            <strong>{last?.un_locode ?? '下一港'}</strong>
+            <span>{last?.name ?? '—'}</span>
+          </div>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>完整挂靠序列 ({voyage.stops.length} 港)</dt>
+            <dd>{voyage.stops.map((s) => `${s.name} (${s.un_locode})`).join(' → ')}</dd>
+          </div>
+          <div>
+            <dt>船舶标识与船型</dt>
+            <dd>
+              {shipTypeZh}
+              {voyage.mmsi ? ` · MMSI ${voyage.mmsi}` : ''}
+              {voyage.imo ? ` · IMO ${voyage.imo}` : ''}
+              {voyage.nationality ? ` · 船籍 ${voyage.nationality}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>估算航次里程 / 实时航速</dt>
+            <dd>
+              约 {voyage.distance_nm.toLocaleString()} 海里
+              {voyage.sog_kn !== null
+                ? ` · 当前航速 ${voyage.sog_kn.toFixed(1)} 节`
+                : ' · 靠泊/待航'}
+            </dd>
+          </div>
+          {voyage.live_latitude !== null && voyage.live_longitude !== null && (
+            <div>
+              <dt>关联实时 AIS 船位</dt>
+              <dd>
+                {voyage.live_latitude.toFixed(4)}°, {voyage.live_longitude.toFixed(4)}°
+              </dd>
+            </div>
+          )}
+        </dl>
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() => onFocusCoordinate(focusLon, focusLat, voyage.vessel_name, 2.0)}
+          >
+            定位该船航次
+          </button>
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方来源：</strong>
+          {selection.attribution}。挂靠港为官方实时申报，航段线沿斯卡格拉克/波罗的海水道连接。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'cable') {
+    const { cable } = selection
+    const midSeg = cable.segments[0]
+    const midPt = midSeg?.[Math.floor(midSeg.length / 2)]
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">全球海底光缆基础设施</span>
+            <h3>{cable.name}</h3>
+          </div>
+          <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>估算跨洋总长</dt>
+            <dd>约 {cable.length_km_est.toLocaleString()} 公里</dd>
+          </div>
+          <div>
+            <dt>主要海缆主干段数</dt>
+            <dd>{cable.segments.length} 条干线 / 支线段</dd>
+          </div>
+        </dl>
+
+        <div className="detail-actions">
+          {midPt && (
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() => onFocusCoordinate(midPt.longitude, midPt.latitude, cable.name, 2.35)}
+            >
+              居中查看该光缆
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>公开来源：</strong>
+          {selection.attribution}（宏观海底参考位置，不作海底施工或抛锚依据）。
         </p>
       </div>
     )

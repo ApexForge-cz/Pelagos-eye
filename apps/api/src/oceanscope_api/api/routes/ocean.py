@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from oceanscope_api.db.session import get_session
+from oceanscope_api.ocean.cables import SubmarineCableService, get_submarine_cable_service
 from oceanscope_api.ocean.contracts import MarineForecastQuery
 from oceanscope_api.ocean.corridors import build_maritime_corridors_snapshot
 from oceanscope_api.ocean.repository import SqlAlchemyMarineForecastRepository
@@ -374,4 +375,61 @@ def get_maritime_corridors(
         warning=snapshot.warning,
         total_corridors=snapshot.total_corridors,
         corridors=[MaritimeCorridorResponse.model_validate(item) for item in snapshot.corridors],
+    )
+
+
+class CablePointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+
+
+class SubmarineCableResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    cable_id: str
+    name: str
+    color: str
+    length_km_est: int
+    segments: list[list[CablePointResponse]]
+
+
+class SubmarineCablesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    total_catalog_cables: int
+    returned_cables: int
+    cables: list[SubmarineCableResponse]
+
+
+def get_submarine_cable_dependency() -> SubmarineCableService:
+    return get_submarine_cable_service()
+
+
+@router.get("/submarine-cables", response_model=SubmarineCablesResponse)
+def get_submarine_cables(
+    service: Annotated[SubmarineCableService, Depends(get_submarine_cable_dependency)],
+    refresh: bool = False,
+) -> SubmarineCablesResponse:
+    """Return downsampled official TeleGeography global submarine fiber-optic cables."""
+    snapshot = service.get_cables(force_refresh=refresh)
+    return SubmarineCablesResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        total_catalog_cables=snapshot.total_catalog_cables,
+        returned_cables=snapshot.returned_cables,
+        cables=[SubmarineCableResponse.model_validate(item) for item in snapshot.cables],
     )

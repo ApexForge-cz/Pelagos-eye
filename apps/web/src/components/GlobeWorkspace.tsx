@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import {
   Activity,
   Anchor,
+  Cable,
   CloudLightning,
   Compass,
   Eye,
@@ -11,9 +12,12 @@ import {
   Minimize2,
   Mountain,
   Navigation,
+  Orbit,
   Plane,
+  Play,
   RotateCcw,
   Route,
+  Satellite,
   Ship,
   Sparkles,
   SunMoon,
@@ -57,7 +61,14 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { VesselTrack } from '../api/analytics'
 import type { LiveAircraftRecord } from '../api/aviation'
 import type { LiveAisPosition } from '../api/liveAis'
-import type { FintrafficVessel, GdacsHazardEvent, MaritimeCorridor } from '../api/maritimeLive'
+import type {
+  FintrafficVessel,
+  GdacsHazardEvent,
+  MaritimeCorridor,
+  RealShipVoyage,
+  SubmarineCable,
+} from '../api/maritimeLive'
+import type { SatelliteOrbitRecord } from '../api/space'
 import type {
   EarthquakeRecord,
   GlobalWeatherGridData,
@@ -76,9 +87,16 @@ import {
   buildFintrafficVesselsGroup,
   buildGdacsHazardsGroup,
   buildMaritimeCorridorsGroup,
+  buildRealShipVoyagesGroup,
+  buildSubmarineCablesGroup,
   type CorridorPulse,
   type CycloneVortex,
 } from './globeMaritimeOverlays'
+import {
+  buildSatellitesGroup,
+  stepAnimatedSatellites,
+  type AnimatedSatelliteOrbiter,
+} from './globeSpaceLayer'
 import type { MapSelection } from './MapWorkspace'
 
 export type { EarthLayerMode }
@@ -131,6 +149,20 @@ interface GlobeWorkspaceProps {
   corridorsVisible?: boolean
   onToggleCorridors?: () => void
   onCorridorSelection?: (corridor: MaritimeCorridor) => void
+  satellites?: SatelliteOrbitRecord[]
+  satellitesVisible?: boolean
+  onToggleSatellites?: () => void
+  onSatelliteSelection?: (satellite: SatelliteOrbitRecord) => void
+  voyages?: RealShipVoyage[]
+  voyagesVisible?: boolean
+  onToggleVoyages?: () => void
+  onVoyageSelection?: (voyage: RealShipVoyage) => void
+  cables?: SubmarineCable[]
+  cablesVisible?: boolean
+  onToggleCables?: () => void
+  tourActive?: boolean
+  onToggleTour?: () => void
+  onUserInteract?: () => void
   cameraTarget?: CameraTarget | null
   onFeedback?: (message: string, tone?: 'default' | 'teal' | 'coral' | 'emerald') => void
 }
@@ -148,12 +180,13 @@ interface ProjectedLabel {
   id: string
   text: string
   subtext: string
-  tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight'
+  tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight' | 'satellite'
   lon: number
   lat: number
   selection?: MapSelection
   hazard?: GdacsHazardEvent
   flight?: LiveAircraftRecord
+  satellite?: SatelliteOrbitRecord
   x: number
   y: number
 }
@@ -236,6 +269,20 @@ export function GlobeWorkspace({
   corridorsVisible = true,
   onToggleCorridors,
   onCorridorSelection,
+  satellites = [],
+  satellitesVisible = true,
+  onToggleSatellites,
+  onSatelliteSelection,
+  voyages = [],
+  voyagesVisible = true,
+  onToggleVoyages,
+  onVoyageSelection,
+  cables = [],
+  cablesVisible = true,
+  onToggleCables,
+  tourActive = false,
+  onToggleTour,
+  onUserInteract,
   cameraTarget = null,
   onFeedback,
 }: GlobeWorkspaceProps) {
@@ -257,6 +304,11 @@ export function GlobeWorkspace({
   const hazardsGroupRef = useRef<Group | null>(null)
   const cycloneVorticesRef = useRef<CycloneVortex[]>([])
   const fintrafficGroupRef = useRef<Group | null>(null)
+  const satellitesGroupRef = useRef<Group | null>(null)
+  const satelliteOrbitersRef = useRef<AnimatedSatelliteOrbiter[]>([])
+  const voyagesGroupRef = useRef<Group | null>(null)
+  const voyagePulsesRef = useRef<CorridorPulse[]>([])
+  const cablesGroupRef = useRef<Group | null>(null)
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -275,6 +327,9 @@ export function GlobeWorkspace({
     onHazardSelection,
     onFintrafficVesselSelection,
     onCorridorSelection,
+    onSatelliteSelection,
+    onVoyageSelection,
+    onUserInteract,
     onUnavailable,
   })
   const recordsRef = useRef({
@@ -293,6 +348,12 @@ export function GlobeWorkspace({
     fintrafficVessels,
     corridors,
     corridorsVisible,
+    satellites,
+    satellitesVisible,
+    voyages,
+    voyagesVisible,
+    cables,
+    cablesVisible,
   })
   const tracksDataRef = useRef({ historyTracks, showTracks: true })
   const inspectMarineRef = useRef(inspectMarine)
@@ -326,6 +387,9 @@ export function GlobeWorkspace({
       onHazardSelection,
       onFintrafficVesselSelection,
       onCorridorSelection,
+      onSatelliteSelection,
+      onVoyageSelection,
+      onUserInteract,
       onUnavailable,
     }
   }, [
@@ -333,9 +397,12 @@ export function GlobeWorkspace({
     onFintrafficVesselSelection,
     onFlightSelection,
     onHazardSelection,
+    onSatelliteSelection,
     onSelection,
     onUnavailable,
+    onUserInteract,
     onVesselSelection,
+    onVoyageSelection,
   ])
 
   useEffect(() => {
@@ -355,12 +422,20 @@ export function GlobeWorkspace({
       fintrafficVessels,
       corridors,
       corridorsVisible,
+      satellites,
+      satellitesVisible,
+      voyages,
+      voyagesVisible,
+      cables,
+      cablesVisible,
     }
     if (sceneRef.current && globeRef.current) {
       seismicRingsRef.current = replaceMarkers(globeRef.current, markersRef, recordsRef.current)
       replaceWeatherVectors(globeRef.current, weatherGroupRef, weatherStations, weatherVisible)
     }
   }, [
+    cables,
+    cablesVisible,
     corridors,
     corridorsVisible,
     earthquakes,
@@ -373,7 +448,11 @@ export function GlobeWorkspace({
     liveVessels,
     ports,
     portsVisible,
+    satellites,
+    satellitesVisible,
     vesselsVisible,
+    voyages,
+    voyagesVisible,
     weatherStations,
     weatherVisible,
   ])
@@ -436,6 +515,50 @@ export function GlobeWorkspace({
     globe.add(group)
     fintrafficGroupRef.current = group
   }, [fintrafficVessels, vesselsVisible])
+
+  // Sync CelesTrak NORAD GP live orbiting 3D satellites & space stations
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (satellitesGroupRef.current) {
+      globe.remove(satellitesGroupRef.current)
+      disposeObject(satellitesGroupRef.current)
+      satellitesGroupRef.current = null
+    }
+    const built = buildSatellitesGroup(satellites, satellitesVisible)
+    globe.add(built.group)
+    satellitesGroupRef.current = built.group
+    satelliteOrbitersRef.current = built.orbiters
+  }, [satellites, satellitesVisible])
+
+  // Sync real single-ship Fintraffic + UN/LOCODE port-to-port voyages
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (voyagesGroupRef.current) {
+      globe.remove(voyagesGroupRef.current)
+      disposeObject(voyagesGroupRef.current)
+      voyagesGroupRef.current = null
+    }
+    const built = buildRealShipVoyagesGroup(voyages, voyagesVisible)
+    globe.add(built.group)
+    voyagesGroupRef.current = built.group
+    voyagePulsesRef.current = built.pulses
+  }, [voyages, voyagesVisible])
+
+  // Sync TeleGeography global submarine fiber-optic cables (1 single GPU draw call)
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (cablesGroupRef.current) {
+      globe.remove(cablesGroupRef.current)
+      disposeObject(cablesGroupRef.current)
+      cablesGroupRef.current = null
+    }
+    const group = buildSubmarineCablesGroup(cables, cablesVisible)
+    globe.add(group)
+    cablesGroupRef.current = group
+  }, [cables, cablesVisible])
 
   // Sync 5-mode Global Earth Shader + GPU Heatmap + Animated Ocean Current / Wind Streamlines
   useEffect(() => {
@@ -540,7 +663,7 @@ export function GlobeWorkspace({
     // Preserve user's current zoom level when selecting markers directly on the globe (no jarring auto-zoom!)
     const dist = cameraTarget.preserveDistance
       ? currentDist
-      : Math.min(currentDist, cameraTarget.distance ?? currentDist)
+      : (cameraTarget.distance ?? currentDist)
     const localUnit = lonLatToVector(cameraTarget.longitude, cameraTarget.latitude, 1).normalize()
     const worldDir = localUnit.clone().applyEuler(globe.rotation).normalize()
     const targetPos = worldDir.multiplyScalar(Math.max(1.55, Math.min(4.8, dist)))
@@ -878,6 +1001,29 @@ export function GlobeWorkspace({
     globe.add(initFt)
     fintrafficGroupRef.current = initFt
 
+    const initSat = buildSatellitesGroup(
+      recordsRef.current.satellites,
+      recordsRef.current.satellitesVisible,
+    )
+    globe.add(initSat.group)
+    satellitesGroupRef.current = initSat.group
+    satelliteOrbitersRef.current = initSat.orbiters
+
+    const initVoy = buildRealShipVoyagesGroup(
+      recordsRef.current.voyages,
+      recordsRef.current.voyagesVisible,
+    )
+    globe.add(initVoy.group)
+    voyagesGroupRef.current = initVoy.group
+    voyagePulsesRef.current = initVoy.pulses
+
+    const initCab = buildSubmarineCablesGroup(
+      recordsRef.current.cables,
+      recordsRef.current.cablesVisible,
+    )
+    globe.add(initCab)
+    cablesGroupRef.current = initCab
+
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.06
@@ -921,9 +1067,11 @@ export function GlobeWorkspace({
       pointerDownY = event.clientY
       draggedSinceDown = false
       desiredCameraPosRef.current = null
+      callbacksRef.current.onUserInteract?.()
     }
     const handleWheel = () => {
       desiredCameraPosRef.current = null
+      callbacksRef.current.onUserInteract?.()
     }
 
     const raycaster = new Raycaster()
@@ -936,11 +1084,13 @@ export function GlobeWorkspace({
     }
     const intersectSelectable = () => {
       const targets: Object3D[] = [
+        ...(satellitesGroupRef.current?.children ?? []),
         ...(markersRef.current?.children ?? []),
         ...(weatherGroupRef.current?.children ?? []),
         ...(hazardsGroupRef.current?.children ?? []),
         ...(aviationGroupRef.current?.children ?? []),
         ...(fintrafficGroupRef.current?.children ?? []),
+        ...(voyagesGroupRef.current?.children ?? []),
         ...(corridorsGroupRef.current?.children ?? []),
       ]
       return firstSelectable(raycaster.intersectObjects(targets, true))
@@ -994,6 +1144,16 @@ export function GlobeWorkspace({
       }
       setPointer(event)
       const hitObj = intersectSelectable()
+      const satellite = hitObj?.userData.satellite as SatelliteOrbitRecord | undefined
+      if (satellite) {
+        callbacksRef.current.onSatelliteSelection?.(satellite)
+        return
+      }
+      const voyage = hitObj?.userData.voyage as RealShipVoyage | undefined
+      if (voyage) {
+        callbacksRef.current.onVoyageSelection?.(voyage)
+        return
+      }
       const flight = hitObj?.userData.flight as LiveAircraftRecord | undefined
       if (flight) {
         callbacksRef.current.onFlightSelection?.(flight)
@@ -1106,8 +1266,18 @@ export function GlobeWorkspace({
           const i1 = Math.min(cPulse.pts.length - 1, i0 + 1)
           cPulse.dot.position.lerpVectors(cPulse.pts[i0]!, cPulse.pts[i1]!, t - i0)
         }
+        for (const vPulse of voyagePulsesRef.current) {
+          if (vPulse.pts.length < 2) continue
+          const t = ((elapsedSec * vPulse.speed + vPulse.phase) % 1) * (vPulse.pts.length - 1)
+          const i0 = Math.floor(t)
+          const i1 = Math.min(vPulse.pts.length - 1, i0 + 1)
+          vPulse.dot.position.lerpVectors(vPulse.pts[i0]!, vPulse.pts[i1]!, t - i0)
+        }
         for (const vortex of cycloneVorticesRef.current) {
           vortex.spinner.rotateOnWorldAxis(vortex.axis, vortex.speed * dt)
+        }
+        if (satelliteOrbitersRef.current.length > 0) {
+          stepAnimatedSatellites(satelliteOrbitersRef.current, elapsedSec)
         }
       }
 
@@ -1127,7 +1297,15 @@ export function GlobeWorkspace({
         const height = container.clientHeight
         if (width > 0 && height > 0) {
           setProjectedLabels(
-            projectLabels(globe, camera, width, height, recordsRef.current, minimalModeRef.current),
+            projectLabels(
+              globe,
+              camera,
+              width,
+              height,
+              recordsRef.current,
+              minimalModeRef.current,
+              satelliteOrbitersRef.current,
+            ),
           )
         }
       }
@@ -1154,11 +1332,16 @@ export function GlobeWorkspace({
       trackPulsesRef.current = []
       flightPulsesRef.current = []
       corridorPulsesRef.current = []
+      voyagePulsesRef.current = []
+      satelliteOrbitersRef.current = []
       cycloneVorticesRef.current = []
       aviationGroupRef.current = null
       corridorsGroupRef.current = null
       hazardsGroupRef.current = null
       fintrafficGroupRef.current = null
+      satellitesGroupRef.current = null
+      voyagesGroupRef.current = null
+      cablesGroupRef.current = null
       dataTextureRef.current?.dispose()
       dataTextureRef.current = null
       earthShader.dispose()
@@ -1233,7 +1416,9 @@ export function GlobeWorkspace({
               className={`globe-callout is-${item.tone}`}
               style={{ transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
               onClick={() => {
-                if (item.flight) {
+                if (item.satellite) {
+                  onSatelliteSelection?.(item.satellite)
+                } else if (item.flight) {
                   onFlightSelection?.(item.flight)
                 } else if (item.hazard) {
                   onHazardSelection?.(item.hazard)
@@ -1253,11 +1438,11 @@ export function GlobeWorkspace({
         </div>
       )}
 
-      {/* Left floating pill controls (real maritime data layers, each with its own domain hue) */}
+      {/* Left floating pill controls (real multi-domain data layers, each with its own domain hue) */}
       <div className="globe-pill-column is-left" role="toolbar" aria-label="三维图层控制">
         {onTogglePorts && (
           <GlobePillButton
-            icon={<Anchor size={14} />}
+            icon={<Anchor size={13} />}
             label="港口"
             tone="cobalt"
             active={portsVisible}
@@ -1267,7 +1452,7 @@ export function GlobeWorkspace({
         )}
         {onToggleEarthquakes && (
           <GlobePillButton
-            icon={<Activity size={14} />}
+            icon={<Activity size={13} />}
             label="地震"
             tone="coral"
             active={earthquakesVisible}
@@ -1277,7 +1462,7 @@ export function GlobeWorkspace({
         )}
         {onToggleWeather && (
           <GlobePillButton
-            icon={<Wind size={14} />}
+            icon={<Wind size={13} />}
             label="风场"
             tone="teal"
             active={weatherVisible}
@@ -1286,7 +1471,7 @@ export function GlobeWorkspace({
           />
         )}
         <GlobePillButton
-          icon={<Route size={14} />}
+          icon={<Route size={13} />}
           label="航迹"
           tone="amber"
           active={showTracks}
@@ -1298,7 +1483,7 @@ export function GlobeWorkspace({
         />
         {onToggleVessels && (
           <GlobePillButton
-            icon={<Ship size={14} />}
+            icon={<Ship size={13} />}
             label="实船"
             tone="emerald"
             active={vesselsVisible}
@@ -1310,9 +1495,19 @@ export function GlobeWorkspace({
             onClick={onToggleVessels}
           />
         )}
+        {onToggleVoyages && (
+          <GlobePillButton
+            icon={<Route size={13} />}
+            label="航次"
+            tone="amber"
+            active={voyagesVisible}
+            count={voyages.length > 0 ? voyages.length : undefined}
+            onClick={onToggleVoyages}
+          />
+        )}
         {onToggleCorridors && (
           <GlobePillButton
-            icon={<Navigation size={14} />}
+            icon={<Navigation size={13} />}
             label="航道"
             tone="teal"
             active={corridorsVisible}
@@ -1320,9 +1515,19 @@ export function GlobeWorkspace({
             onClick={onToggleCorridors}
           />
         )}
+        {onToggleCables && (
+          <GlobePillButton
+            icon={<Cable size={13} />}
+            label="光缆"
+            tone="coral"
+            active={cablesVisible}
+            count={cables.length > 0 ? cables.length : undefined}
+            onClick={onToggleCables}
+          />
+        )}
         {onToggleHazards && (
           <GlobePillButton
-            icon={<CloudLightning size={14} />}
+            icon={<CloudLightning size={13} />}
             label="灾情"
             tone="violet"
             active={hazardsVisible}
@@ -1332,7 +1537,7 @@ export function GlobeWorkspace({
         )}
         {onToggleFlights && (
           <GlobePillButton
-            icon={<Plane size={14} />}
+            icon={<Plane size={13} />}
             label="航班"
             tone="cobalt"
             active={flightsVisible}
@@ -1340,8 +1545,33 @@ export function GlobeWorkspace({
             onClick={onToggleFlights}
           />
         )}
+        {onToggleSatellites && (
+          <GlobePillButton
+            icon={<Satellite size={13} />}
+            label="卫星"
+            tone="amber"
+            active={satellitesVisible}
+            count={satellites.length > 0 ? satellites.length : undefined}
+            onClick={onToggleSatellites}
+          />
+        )}
+      </div>
+
+      {/* Right floating pill controls (earth visuals, auto-tour & HUD mode) */}
+      <div className="globe-pill-column is-right" role="toolbar" aria-label="三维视图控制">
+        {onToggleTour && (
+          <GlobePillButton
+            icon={tourActive ? <Orbit size={13} /> : <Play size={13} />}
+            label="巡航"
+            tone="amber"
+            active={tourActive}
+            disabled={reducedMotion}
+            onClick={onToggleTour}
+          />
+        )}
+        <GlobePillButton icon={<RotateCcw size={13} />} label="还原" onClick={resetView} />
         <GlobePillButton
-          icon={<Compass size={14} />}
+          icon={<Compass size={13} />}
           label="自转"
           active={!reducedMotion && autoRotateEnabled}
           disabled={reducedMotion}
@@ -1352,22 +1582,7 @@ export function GlobeWorkspace({
           }}
         />
         <GlobePillButton
-          icon={<Grid2x2 size={14} />}
-          label="网格"
-          active={showGraticule}
-          onClick={() => {
-            const next = !showGraticule
-            setShowGraticule(next)
-            onFeedback?.(next ? '已显示 WGS 84 经纬网' : '已隐藏经纬网')
-          }}
-        />
-      </div>
-
-      {/* Right floating pill controls (earth visuals & HUD mode) */}
-      <div className="globe-pill-column is-right" role="toolbar" aria-label="三维视图控制">
-        <GlobePillButton icon={<RotateCcw size={14} />} label="还原" onClick={resetView} />
-        <GlobePillButton
-          icon={<SunMoon size={14} />}
+          icon={<SunMoon size={13} />}
           label="昼夜"
           tone="amber"
           active={showDayNight}
@@ -1380,7 +1595,17 @@ export function GlobeWorkspace({
           }}
         />
         <GlobePillButton
-          icon={<Globe2 size={14} />}
+          icon={<Grid2x2 size={13} />}
+          label="网格"
+          active={showGraticule}
+          onClick={() => {
+            const next = !showGraticule
+            setShowGraticule(next)
+            onFeedback?.(next ? '已显示 WGS 84 经纬网' : '已隐藏经纬网')
+          }}
+        />
+        <GlobePillButton
+          icon={<Globe2 size={13} />}
           label="边界"
           active={showBoundaries}
           onClick={() => {
@@ -1390,7 +1615,7 @@ export function GlobeWorkspace({
           }}
         />
         <GlobePillButton
-          icon={<Tag size={14} />}
+          icon={<Tag size={13} />}
           label="标注"
           active={showLabels}
           onClick={() => {
@@ -1400,7 +1625,7 @@ export function GlobeWorkspace({
           }}
         />
         <GlobePillButton
-          icon={<Eye size={14} />}
+          icon={<Eye size={13} />}
           label="大气"
           tone="cobalt"
           active={showAtmosphere}
@@ -1411,7 +1636,7 @@ export function GlobeWorkspace({
           }}
         />
         <GlobePillButton
-          icon={<Sparkles size={14} />}
+          icon={<Sparkles size={13} />}
           label="星空"
           active={showStars}
           onClick={() => {
@@ -1422,7 +1647,7 @@ export function GlobeWorkspace({
         />
         {onToggleMinimalMode && (
           <GlobePillButton
-            icon={<Minimize2 size={14} />}
+            icon={<Minimize2 size={13} />}
             label="极简"
             tone="violet"
             active={minimalMode}
@@ -1478,12 +1703,15 @@ export function GlobeWorkspace({
           )}
         <div className="globe-status-chips">
           <span className="globe-chip is-weather">{activeMeta.label}</span>
+          {tourActive && <span className="globe-chip is-amber">全球巡航中</span>}
           {showDayNight && <span className="globe-chip is-amber">昼夜 · MODEL</span>}
           <span className="globe-chip">
             {reducedMotion ? '静态' : autoRotateEnabled ? '自转中' : '手动'}
           </span>
         </div>
-        <div className="map-attribution">NASA · Natural Earth 50m · Open-Meteo · USGS</div>
+        <div className="map-attribution">
+          NASA · Natural Earth · Open-Meteo · USGS · CelesTrak · TeleGeography
+        </div>
       </div>
     </div>
   )
@@ -1960,24 +2188,29 @@ function projectLabels(
     weatherStations: WeatherFieldStation[]
     flights: LiveAircraftRecord[]
     hazards: GdacsHazardEvent[]
+    satellites: SatelliteOrbitRecord[]
     portsVisible: boolean
     earthquakesVisible: boolean
     weatherVisible: boolean
     flightsVisible: boolean
     hazardsVisible: boolean
+    satellitesVisible: boolean
   },
   minimalMode: boolean,
+  satelliteOrbiters: AnimatedSatelliteOrbiter[] = [],
 ): ProjectedLabel[] {
   const candidates: Array<{
     id: string
     text: string
     subtext: string
-    tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight'
+    tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight' | 'satellite'
     lon: number
     lat: number
+    localPos?: Vector3
     selection?: MapSelection
     hazard?: GdacsHazardEvent
     flight?: LiveAircraftRecord
+    satellite?: SatelliteOrbitRecord
   }> = [
     ...COVERAGE_ZONES.map((z) => ({
       id: z.id,
@@ -1988,6 +2221,33 @@ function projectLabels(
       lat: (z.south + z.north) / 2,
     })),
   ]
+
+  if (records.satellitesVisible) {
+    const stations = records.satellites.filter((s) => s.category === 'station').slice(0, 2)
+    for (const sat of stations) {
+      const orbiter = satelliteOrbiters.find(
+        (o) =>
+          (o.craftGroup.userData.satellite as SatelliteOrbitRecord | undefined)?.norad_id ===
+          sat.norad_id,
+      )
+      candidates.push({
+        id: `sat-${sat.norad_id}`,
+        text: sat.display_name,
+        subtext: `在轨 ${Math.round(sat.altitude_km)} km · ${sat.velocity_kms.toFixed(1)} km/s`,
+        tone: 'satellite',
+        lon: sat.longitude,
+        lat: sat.latitude,
+        localPos:
+          orbiter?.craftGroup.position.clone() ??
+          lonLatToVector(
+            sat.longitude,
+            sat.latitude,
+            EARTH_RADIUS * (1.1 + Math.min(0.16, Math.max(0.05, sat.altitude_km / 5400))),
+          ),
+        satellite: sat,
+      })
+    }
+  }
 
   if (records.hazardsVisible) {
     const levelZh: Record<string, string> = { Green: '绿色', Orange: '橙色', Red: '红色' }
@@ -2088,7 +2348,7 @@ function projectLabels(
   const safeRight = minimalMode ? width - 170 : Math.max(width * 0.62, width - 510)
 
   for (const item of candidates) {
-    const local = lonLatToVector(item.lon, item.lat, EARTH_RADIUS * 1.032)
+    const local = item.localPos ?? lonLatToVector(item.lon, item.lat, EARTH_RADIUS * 1.032)
     const world = local.clone().applyMatrix4(globe.matrixWorld)
     const facing = world.clone().normalize().dot(cameraDir)
     if (facing < 0.34) continue
@@ -2273,6 +2533,8 @@ function vectorToLonLat(vector: Vector3) {
 function firstSelectable(intersections: Array<{ object: Object3D }>) {
   return intersections.find(
     ({ object }) =>
+      object.userData.satellite ||
+      object.userData.voyage ||
       object.userData.selection ||
       object.userData.vessel ||
       object.userData.flight ||

@@ -4,12 +4,13 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from oceanscope_api.core.auth import OperatorPrincipal, require_operator_access
 from oceanscope_api.db.session import get_session
+from oceanscope_api.ops.repository import NewAuditLogCommand, record_audit_safe
 from oceanscope_api.risk.engine import (
     RISK_RULE_REGISTRY,
     CreateGeofenceCommand,
@@ -169,8 +170,16 @@ def list_risk_indicators(
     return RiskIndicatorsResponse.model_validate(report)
 
 
+def _session_from_risk_service(service: RiskEngineService) -> Session | None:
+    repo = getattr(service, "_repository", None)
+    if isinstance(repo, SqlAlchemyRiskRepository):
+        return repo._session
+    return None
+
+
 @router.patch("/indicators/{indicator_id}/review", response_model=ReviewStateResponse)
 def update_indicator_review(
+    request: Request,
     indicator_id: str,
     payload: UpdateReviewRequest,
     principal: Annotated[OperatorPrincipal, Depends(require_operator_access)],
@@ -184,6 +193,23 @@ def update_indicator_review(
         review_status=payload.review_status,
         review_note=payload.review_note,
         reviewed_by=effective_reviewer,
+    )
+    record_audit_safe(
+        _session_from_risk_service(service),
+        NewAuditLogCommand(
+            actor_identity=principal.identity,
+            auth_scheme=principal.auth_scheme,
+            action="risk.review",
+            resource_type="risk_indicator",
+            resource_id=indicator_id,
+            outcome="succeeded",
+            http_method=request.method,
+            path=request.url.path,
+            summary=f"复核风险告警 [{indicator_id}] -> {payload.review_status}",
+            details={"rule_id": payload.rule_id, "review_status": payload.review_status},
+            client_host=request.client.host if request.client is not None else None,
+            correlation_id=request.headers.get("x-correlation-id"),
+        ),
     )
     return ReviewStateResponse.model_validate(saved)
 
@@ -202,10 +228,11 @@ def list_geofences(
     "/geofences",
     response_model=GeofenceResponse,
     status_code=201,
-    dependencies=[Depends(require_operator_access)],
 )
 def create_geofence(
+    request: Request,
     payload: CreateGeofenceRequest,
+    principal: Annotated[OperatorPrincipal, Depends(require_operator_access)],
     service: Annotated[RiskEngineService, Depends(get_risk_engine_service)],
 ) -> GeofenceResponse:
     """Create a bounded WGS 84 review geofence evaluated with PostGIS geography."""
@@ -219,18 +246,61 @@ def create_geofence(
             max_latitude=payload.max_latitude,
         )
     )
+    record_audit_safe(
+        _session_from_risk_service(service),
+        NewAuditLogCommand(
+            actor_identity=principal.identity,
+            auth_scheme=principal.auth_scheme,
+            action="geofence.create",
+            resource_type="geofence",
+            resource_id=str(created.id),
+            outcome="succeeded",
+            http_method=request.method,
+            path=request.url.path,
+            summary=f"新建电子围栏 [{created.name}]",
+            details={
+                "name": created.name,
+                "bounds": [
+                    created.min_longitude,
+                    created.min_latitude,
+                    created.max_longitude,
+                    created.max_latitude,
+                ],
+            },
+            client_host=request.client.host if request.client is not None else None,
+            correlation_id=request.headers.get("x-correlation-id"),
+        ),
+    )
     return GeofenceResponse.model_validate(created)
 
 
 @router.delete(
     "/geofences/{geofence_id}",
     status_code=204,
-    dependencies=[Depends(require_operator_access)],
 )
 def delete_geofence(
+    request: Request,
     geofence_id: UUID,
+    principal: Annotated[OperatorPrincipal, Depends(require_operator_access)],
     service: Annotated[RiskEngineService, Depends(get_risk_engine_service)],
 ) -> Response:
     """Delete a user-defined review geofence."""
     service.delete_geofence(geofence_id)
+    record_audit_safe(
+        _session_from_risk_service(service),
+        NewAuditLogCommand(
+            actor_identity=principal.identity,
+            auth_scheme=principal.auth_scheme,
+            action="geofence.delete",
+            resource_type="geofence",
+            resource_id=str(geofence_id),
+            outcome="succeeded",
+            http_method=request.method,
+            path=request.url.path,
+            summary=f"删除电子围栏 [{geofence_id}]",
+            details={"geofence_id": str(geofence_id)},
+            client_host=request.client.host if request.client is not None else None,
+            correlation_id=request.headers.get("x-correlation-id"),
+        ),
+    )
     return Response(status_code=204)

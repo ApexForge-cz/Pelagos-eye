@@ -91,6 +91,8 @@ def test_provenance_migration_round_trip(tmp_path: Path) -> None:
                 "marine_forecast_point",
                 "risk_indicator_review",
                 "maritime_geofence",
+                "operator_audit_log",
+                "scheduled_sync_job",
             }.issubset(set(inspect(engine).get_table_names()))
             _assert_database_rejects_invalid_completed_run(engine)
             _assert_port_import_is_spatial_and_idempotent(engine, tmp_path)
@@ -111,6 +113,8 @@ def test_provenance_migration_round_trip(tmp_path: Path) -> None:
                 "marine_forecast_point",
                 "risk_indicator_review",
                 "maritime_geofence",
+                "operator_audit_log",
+                "scheduled_sync_job",
             }.intersection(inspect(engine).get_table_names())
         finally:
             engine.dispose()

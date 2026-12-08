@@ -16,6 +16,7 @@ from oceanscope_api.api.routes.history import router as history_router
 from oceanscope_api.api.routes.intelligence import router as intelligence_router
 from oceanscope_api.api.routes.live_ais import router as live_ais_router
 from oceanscope_api.api.routes.ocean import router as ocean_router
+from oceanscope_api.api.routes.ops import router as ops_router
 from oceanscope_api.api.routes.ports import router as ports_router
 from oceanscope_api.api.routes.risk import router as risk_router
 from oceanscope_api.api.routes.space import router as space_router
@@ -26,6 +27,7 @@ from oceanscope_api.core.security import RateLimitMiddleware, SecurityHeadersMid
 from oceanscope_api.core.settings import Settings, get_settings
 from oceanscope_api.live_ais.gateway import LiveAisGateway
 from oceanscope_api.live_ais.worker import PelyrWorker
+from oceanscope_api.ops.scheduler import ScheduledSyncRunner
 
 
 @asynccontextmanager
@@ -49,9 +51,19 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         worker_task = asyncio.create_task(worker.run(), name="pelyr-live-ais-worker")
     application.state.live_ais_worker_task = worker_task
 
+    scheduler_task: asyncio.Task[None] | None = None
+    if settings.environment != "test" and settings.database_url is not None:
+        scheduler = ScheduledSyncRunner(settings)
+        scheduler_task = asyncio.create_task(scheduler.run(), name="ops-scheduled-sync-runner")
+    application.state.ops_scheduler_task = scheduler_task
+
     try:
         yield
     finally:
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
         if worker_task is not None:
             worker_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -106,6 +118,7 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     application.include_router(hazards_router)
     application.include_router(fintraffic_router)
     application.include_router(space_router)
+    application.include_router(ops_router)
     return application
 
 

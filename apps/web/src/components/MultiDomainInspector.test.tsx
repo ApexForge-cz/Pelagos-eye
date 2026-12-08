@@ -252,4 +252,96 @@ describe('MultiDomainInspector (TEST DATA)', () => {
     expect(screen.getByText('SEA-ME-WE 5')).toBeInTheDocument()
     expect(screen.getByText(/20,000 公里/)).toBeInTheDocument()
   })
+
+  it('renders NASA EONET natural events, NOAA NDBC physical buoys, and NOAA SWPC aurora cards', () => {
+    const onFocus = vi.fn()
+    const { rerender } = render(
+      <MultiDomainInspector
+        selection={{
+          kind: 'eonet',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA NASA EONET',
+          event: {
+            event_id: 'EONET_ICE_1',
+            title: 'Iceberg A23a',
+            category_id: 'seaLakeIce',
+            category_title: 'Sea and Lake Ice',
+            latitude: -57.9,
+            longitude: -43.2,
+            latest_date: '2026-12-08T00:00:00Z',
+            magnitude_value: 3200,
+            magnitude_unit: 'NM^2',
+            source_url: 'https://example.test/ice',
+            eonet_link: null,
+            track_points: [
+              { latitude: -58.5, longitude: -45.0, date: '2026-12-05T00:00:00Z' },
+              { latitude: -57.9, longitude: -43.2, date: '2026-12-08T00:00:00Z' },
+            ],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+    expect(screen.getByText('Iceberg A23a')).toBeInTheDocument()
+    expect(screen.getByText(/巨型冰山/)).toBeInTheDocument()
+
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'buoy',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA NOAA NDBC',
+          buoy: {
+            station_id: '46001',
+            latitude: 56.304,
+            longitude: -148.021,
+            observed_at: '2026-12-08T08:40:00Z',
+            wind_direction_deg: 270,
+            wind_speed_kn: 19.4,
+            wind_gust_kn: 25.3,
+            wave_height_m: 3.2,
+            dominant_wave_period_s: 11.0,
+            pressure_hpa: 1004.5,
+            air_temp_c: 4.1,
+            water_temp_c: 6.8,
+            station_url: 'https://www.ndbc.noaa.gov/station_page.php?station=46001',
+          },
+          globalGrid: null,
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+    expect(screen.getByText('海洋浮标站 #46001')).toBeInTheDocument()
+    expect(screen.getByText(/3.20 米/)).toBeInTheDocument()
+
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'aurora',
+          aurora: {
+            generated_at: '2026-12-08T09:00:00Z',
+            retrieved_at: '2026-12-08T09:00:00Z',
+            observation_time: '2026-12-08T09:00:00Z',
+            forecast_time: '2026-12-08T09:45:00Z',
+            content_label: 'MODEL DATA',
+            source_state: 'LIVE',
+            cache_age_seconds: 0,
+            attribution_text: 'TEST DATA NOAA SWPC',
+            warning: 'MODEL DATA',
+            source_urls: [],
+            kp_index: 5.33,
+            kp_observed_at: '2026-12-08T09:00:00Z',
+            storm_scale: 'G1',
+            max_probability_north: 45,
+            max_probability_south: 32,
+            total_points: 800,
+            points: [],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+    expect(screen.getByText('南北极实时极光监测')).toBeInTheDocument()
+    expect(screen.getByText(/G1 弱地磁暴/)).toBeInTheDocument()
+  })
 })

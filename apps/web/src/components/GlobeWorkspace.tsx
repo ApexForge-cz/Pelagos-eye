@@ -6,6 +6,7 @@ import {
   CloudLightning,
   Compass,
   Eye,
+  Flame,
   Globe2,
   Grid2x2,
   MapPin,
@@ -15,6 +16,7 @@ import {
   Orbit,
   Plane,
   Play,
+  Radio,
   RotateCcw,
   Route,
   Satellite,
@@ -60,6 +62,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 
 import type { VesselTrack } from '../api/analytics'
 import type { LiveAircraftRecord } from '../api/aviation'
+import type { AuroraSnapshotResponse, EonetEventRecord, NdbcBuoyRecord } from '../api/earthLive'
 import type { LiveAisPosition } from '../api/liveAis'
 import type {
   FintrafficVessel,
@@ -77,6 +80,11 @@ import type {
   WeatherFieldStation,
 } from '../api/spatial'
 import { buildAviationFlightsGroup, type FlightArcPulse } from './globeAviationLayer'
+import {
+  buildAuroraOvalGroup,
+  buildEonetEventsGroup,
+  buildNdbcBuoysGroup,
+} from './globeEarthPhenomena'
 import { buildGlobalFieldTexture, EARTH_MODES, type EarthLayerMode } from './globeFieldTextures'
 import {
   AnimatedGlobeStreamlines,
@@ -165,6 +173,18 @@ interface GlobeWorkspaceProps {
   cables?: SubmarineCable[]
   cablesVisible?: boolean
   onToggleCables?: () => void
+  aurora?: AuroraSnapshotResponse | null
+  auroraVisible?: boolean
+  onToggleAurora?: () => void
+  onAuroraInspect?: () => void
+  eonetEvents?: EonetEventRecord[]
+  eonetVisible?: boolean
+  onToggleEonet?: () => void
+  onEonetSelection?: (event: EonetEventRecord) => void
+  buoys?: NdbcBuoyRecord[]
+  buoysVisible?: boolean
+  onToggleBuoys?: () => void
+  onBuoySelection?: (buoy: NdbcBuoyRecord) => void
   tourActive?: boolean
   onToggleTour?: () => void
   onUserInteract?: () => void
@@ -285,6 +305,18 @@ export function GlobeWorkspace({
   cables = [],
   cablesVisible = true,
   onToggleCables,
+  aurora = null,
+  auroraVisible = true,
+  onToggleAurora,
+  onAuroraInspect,
+  eonetEvents = [],
+  eonetVisible = true,
+  onToggleEonet,
+  onEonetSelection,
+  buoys = [],
+  buoysVisible = true,
+  onToggleBuoys,
+  onBuoySelection,
   tourActive = false,
   onToggleTour,
   onUserInteract,
@@ -314,6 +346,10 @@ export function GlobeWorkspace({
   const voyagesGroupRef = useRef<Group | null>(null)
   const voyagePulsesRef = useRef<CorridorPulse[]>([])
   const cablesGroupRef = useRef<Group | null>(null)
+  const auroraGroupRef = useRef<Group | null>(null)
+  const auroraMatRef = useRef<PointsMaterial | null>(null)
+  const eonetGroupRef = useRef<Group | null>(null)
+  const buoysGroupRef = useRef<Group | null>(null)
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -334,6 +370,8 @@ export function GlobeWorkspace({
     onCorridorSelection,
     onSatelliteSelection,
     onVoyageSelection,
+    onEonetSelection,
+    onBuoySelection,
     onUserInteract,
     onUnavailable,
   })
@@ -359,6 +397,12 @@ export function GlobeWorkspace({
     voyagesVisible,
     cables,
     cablesVisible,
+    aurora,
+    auroraVisible,
+    eonetEvents,
+    eonetVisible,
+    buoys,
+    buoysVisible,
   })
   const tracksDataRef = useRef({ historyTracks, showTracks: true })
   const inspectMarineRef = useRef(inspectMarine)
@@ -394,11 +438,15 @@ export function GlobeWorkspace({
       onCorridorSelection,
       onSatelliteSelection,
       onVoyageSelection,
+      onEonetSelection,
+      onBuoySelection,
       onUserInteract,
       onUnavailable,
     }
   }, [
+    onBuoySelection,
     onCorridorSelection,
+    onEonetSelection,
     onFintrafficVesselSelection,
     onFlightSelection,
     onHazardSelection,
@@ -433,18 +481,30 @@ export function GlobeWorkspace({
       voyagesVisible,
       cables,
       cablesVisible,
+      aurora,
+      auroraVisible,
+      eonetEvents,
+      eonetVisible,
+      buoys,
+      buoysVisible,
     }
     if (sceneRef.current && globeRef.current) {
       seismicRingsRef.current = replaceMarkers(globeRef.current, markersRef, recordsRef.current)
       replaceWeatherVectors(globeRef.current, weatherGroupRef, weatherStations, weatherVisible)
     }
   }, [
+    aurora,
+    auroraVisible,
+    buoys,
+    buoysVisible,
     cables,
     cablesVisible,
     corridors,
     corridorsVisible,
     earthquakes,
     earthquakesVisible,
+    eonetEvents,
+    eonetVisible,
     fintrafficVessels,
     flights,
     flightsVisible,
@@ -564,6 +624,50 @@ export function GlobeWorkspace({
     globe.add(group)
     cablesGroupRef.current = group
   }, [cables, cablesVisible])
+
+  // Sync NOAA SWPC real-time polar aurora oval
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (auroraGroupRef.current) {
+      globe.remove(auroraGroupRef.current)
+      disposeObject(auroraGroupRef.current)
+      auroraGroupRef.current = null
+      auroraMatRef.current = null
+    }
+    const built = buildAuroraOvalGroup(aurora, auroraVisible)
+    globe.add(built.group)
+    auroraGroupRef.current = built.group
+    auroraMatRef.current = built.material
+  }, [aurora, auroraVisible])
+
+  // Sync NASA EONET global natural events (icebergs, volcanoes, storms, wildfires)
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (eonetGroupRef.current) {
+      globe.remove(eonetGroupRef.current)
+      disposeObject(eonetGroupRef.current)
+      eonetGroupRef.current = null
+    }
+    const group = buildEonetEventsGroup(eonetEvents, eonetVisible)
+    globe.add(group)
+    eonetGroupRef.current = group
+  }, [eonetEvents, eonetVisible])
+
+  // Sync NOAA NDBC real-time physical marine buoys
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (buoysGroupRef.current) {
+      globe.remove(buoysGroupRef.current)
+      disposeObject(buoysGroupRef.current)
+      buoysGroupRef.current = null
+    }
+    const group = buildNdbcBuoysGroup(buoys, buoysVisible)
+    globe.add(group)
+    buoysGroupRef.current = group
+  }, [buoys, buoysVisible])
 
   // Sync 5-mode Global Earth Shader + GPU Heatmap + Animated Ocean Current / Wind Streamlines
   useEffect(() => {
@@ -1029,6 +1133,25 @@ export function GlobeWorkspace({
     globe.add(initCab)
     cablesGroupRef.current = initCab
 
+    const initAur = buildAuroraOvalGroup(
+      recordsRef.current.aurora,
+      recordsRef.current.auroraVisible,
+    )
+    globe.add(initAur.group)
+    auroraGroupRef.current = initAur.group
+    auroraMatRef.current = initAur.material
+
+    const initEo = buildEonetEventsGroup(
+      recordsRef.current.eonetEvents,
+      recordsRef.current.eonetVisible,
+    )
+    globe.add(initEo)
+    eonetGroupRef.current = initEo
+
+    const initBuoy = buildNdbcBuoysGroup(recordsRef.current.buoys, recordsRef.current.buoysVisible)
+    globe.add(initBuoy)
+    buoysGroupRef.current = initBuoy
+
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.06
@@ -1092,6 +1215,8 @@ export function GlobeWorkspace({
     const intersectSelectable = (earthHitDistance: number | null) => {
       const targets: Object3D[] = [
         ...(markersRef.current?.children ?? []),
+        ...(buoysGroupRef.current?.children ?? []),
+        ...(eonetGroupRef.current?.children ?? []),
         ...(weatherGroupRef.current?.children ?? []),
         ...(hazardsGroupRef.current?.children ?? []),
         ...(fintrafficGroupRef.current?.children ?? []),
@@ -1152,6 +1277,16 @@ export function GlobeWorkspace({
       setPointer(event)
       const hit = raycaster.intersectObject(earth, false)[0]
       const hitObj = intersectSelectable(hit ? hit.distance : null)
+      const eonet = hitObj?.userData.eonet as EonetEventRecord | undefined
+      if (eonet) {
+        callbacksRef.current.onEonetSelection?.(eonet)
+        return
+      }
+      const buoy = hitObj?.userData.buoy as NdbcBuoyRecord | undefined
+      if (buoy) {
+        callbacksRef.current.onBuoySelection?.(buoy)
+        return
+      }
       const satellite = hitObj?.userData.satellite as SatelliteOrbitRecord | undefined
       if (satellite) {
         callbacksRef.current.onSatelliteSelection?.(satellite)
@@ -1286,6 +1421,9 @@ export function GlobeWorkspace({
         if (satelliteOrbitersRef.current.length > 0) {
           stepAnimatedSatellites(satelliteOrbitersRef.current, elapsedSec)
         }
+        if (auroraMatRef.current) {
+          auroraMatRef.current.opacity = 0.48 + 0.16 * Math.sin(elapsedSec * 1.15)
+        }
       }
 
       if (frameCount % 180 === 0 && earthShaderRef.current) {
@@ -1349,6 +1487,10 @@ export function GlobeWorkspace({
       satellitesGroupRef.current = null
       voyagesGroupRef.current = null
       cablesGroupRef.current = null
+      auroraGroupRef.current = null
+      auroraMatRef.current = null
+      eonetGroupRef.current = null
+      buoysGroupRef.current = null
       dataTextureRef.current?.dispose()
       dataTextureRef.current = null
       earthShader.dispose()
@@ -1562,6 +1704,35 @@ export function GlobeWorkspace({
             onClick={onToggleSatellites}
           />
         )}
+        {onToggleBuoys && (
+          <GlobePillButton
+            icon={<Radio size={13} />}
+            label="浮标"
+            tone="amber"
+            active={buoysVisible}
+            count={buoys.length > 0 ? buoys.length : undefined}
+            onClick={onToggleBuoys}
+          />
+        )}
+        {onToggleEonet && (
+          <GlobePillButton
+            icon={<Flame size={13} />}
+            label="异动"
+            tone="coral"
+            active={eonetVisible}
+            count={eonetEvents.length > 0 ? eonetEvents.length : undefined}
+            onClick={onToggleEonet}
+          />
+        )}
+        {onToggleAurora && (
+          <GlobePillButton
+            icon={<Sparkles size={13} />}
+            label="极光"
+            tone="emerald"
+            active={auroraVisible}
+            onClick={onToggleAurora}
+          />
+        )}
       </div>
 
       {/* Right floating pill controls (earth visuals, auto-tour & HUD mode) */}
@@ -1710,6 +1881,17 @@ export function GlobeWorkspace({
           )}
         <div className="globe-status-chips">
           <span className="globe-chip is-weather">{activeMeta.label}</span>
+          {aurora && (
+            <button
+              type="button"
+              className="globe-chip is-aurora"
+              title="查看 NOAA SWPC 空间天气与极光详情"
+              onClick={() => onAuroraInspect?.()}
+            >
+              极光 {aurora.storm_scale}
+              {aurora.kp_index !== null ? ` · Kp ${aurora.kp_index.toFixed(1)}` : ''}
+            </button>
+          )}
           {tourActive && <span className="globe-chip is-amber">全球巡航中</span>}
           {showDayNight && <span className="globe-chip is-amber">昼夜 · MODEL</span>}
           <span className="globe-chip">
@@ -1717,7 +1899,7 @@ export function GlobeWorkspace({
           </span>
         </div>
         <div className="map-attribution">
-          NASA · Natural Earth · Open-Meteo · USGS · CelesTrak · TeleGeography
+          NASA · NOAA · Natural Earth · Open-Meteo · USGS · CelesTrak
         </div>
       </div>
     </div>

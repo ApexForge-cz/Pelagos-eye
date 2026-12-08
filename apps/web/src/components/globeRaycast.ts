@@ -16,7 +16,9 @@ export function hasSelectableUserData(object: Object3D): boolean {
     data.fintrafficVessel ||
     data.corridor ||
     data.voyage ||
-    data.satellite,
+    data.satellite ||
+    data.eonet ||
+    data.buoy,
   )
 }
 

@@ -9,6 +9,20 @@ interface LiveAisStatusPanelProps {
   transportIssue?: string | null
 }
 
+const CONNECTION_LABELS: Record<string, string> = {
+  CONNECTED: '已连接',
+  CONNECTING: '连接中',
+  RECONNECTING: '重连中',
+  DISCONNECTED: '已断开',
+}
+
+const GAP_REASON_LABELS: Record<string, string> = {
+  provider_disconnect: '上游数据流中断',
+  slow_consumer: '客户端消费过慢',
+  sequence_gap: '帧序列不连续',
+  buffer_overflow: '缓冲区溢出',
+}
+
 export function LiveAisStatusPanel({
   status,
   gap = null,
@@ -28,37 +42,37 @@ export function LiveAisStatusPanel({
   const detail =
     transportIssue ??
     (transportConnected
-      ? (status?.detail ?? 'Waiting for the initial product snapshot and status.')
-      : 'The product WebSocket is disconnected. Use refresh to retry.')
+      ? (status?.detail ?? '正在等待实时船舶初始快照与状态同步。')
+      : '实时船舶 WebSocket 连接已断开，请点击“刷新数据”重试。')
   const isAvailable = availability === 'AVAILABLE'
 
   return (
-    <section className="live-ais-status" aria-label="Live AIS status">
+    <section className="live-ais-status" aria-label="实时 AIS 船舶流状态">
       <div className="live-ais-status-heading">
         <div>
-          <p className="panel-kicker">LIVE AIS / PHASE 4</p>
-          <h3>Vessel stream</h3>
+          <p className="panel-kicker">实时船舶流 · 芬兰湾试点</p>
+          <h3>实时 AIS 数据通道</h3>
         </div>
         <Radio size={17} className={isAvailable ? 'live-ais-icon is-live' : 'live-ais-icon'} />
       </div>
 
       <div className="live-ais-state" data-state={isAvailable ? 'available' : 'unavailable'}>
         {isAvailable ? <ShieldCheck size={14} /> : <CircleAlert size={14} />}
-        <strong>{availability}</strong>
-        <span>{connection}</span>
+        <strong>{isAvailable ? '服务可用' : 'DATA UNAVAILABLE'}</strong>
+        <span>{CONNECTION_LABELS[connection] ?? connection}</span>
       </div>
 
       <dl className="live-ais-facts">
         <div>
-          <dt>Source freshness</dt>
+          <dt>数据源时效</dt>
           <dd>{sourceState}</dd>
         </div>
         <div>
-          <dt>Coverage</dt>
-          <dd>{coverage}</dd>
+          <dt>覆盖范围</dt>
+          <dd>{coverage === 'COVERED' ? '试点覆盖区' : coverage}</dd>
         </div>
         <div>
-          <dt>Last observation</dt>
+          <dt>最近观测时间</dt>
           <dd>
             {transportConnected && status?.last_observation_at
               ? formatUtc(status.last_observation_at)
@@ -71,9 +85,9 @@ export function LiveAisStatusPanel({
 
       {gap && (
         <div className="live-ais-gap">
-          <strong>STREAM GAP</strong>
-          <span>{gap.reason.replaceAll('_', ' ')}</span>
-          <small>{gap.replay_available ? 'Replay available' : 'Fresh snapshot required'}</small>
+          <strong>数据流连续性缺口</strong>
+          <span>{GAP_REASON_LABELS[gap.reason] ?? gap.reason.replaceAll('_', ' ')}</span>
+          <small>{gap.replay_available ? '支持断点补发' : '需重新拉取完整快照'}</small>
         </div>
       )}
     </section>
@@ -83,7 +97,7 @@ export function LiveAisStatusPanel({
 function formatUtc(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'DATA UNAVAILABLE'
-  return `${new Intl.DateTimeFormat('en-GB', {
+  return `${new Intl.DateTimeFormat('zh-CN', {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone: 'UTC',

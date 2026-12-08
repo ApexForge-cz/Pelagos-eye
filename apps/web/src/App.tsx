@@ -89,6 +89,7 @@ import {
   IntelligenceDrawer,
   RiskCenterDrawer,
 } from './components/WorkspaceDrawers'
+import { ALERT_LEVEL_ZH, HUB_NAME_ZH } from './components/zhLabels'
 
 const MapWorkspace = lazy(async () => {
   const module = await import('./components/MapWorkspace')
@@ -386,7 +387,7 @@ export function App() {
         ? ` · ${flight.route.origin_iata ?? flight.route.origin_icao}→${flight.route.destination_iata ?? flight.route.destination_icao}`
         : ''
       notify(
-        `航班 ${flight.callsign ?? flight.icao_hex}${routeText} (${flight.altitude_ft ?? '—'} ft)`,
+        `航班 ${flight.callsign ?? flight.icao_hex}${routeText}（${flight.altitude_ft !== null ? `${flight.altitude_ft.toLocaleString()} 英尺` : '高度未知'}）`,
         'default',
       )
     },
@@ -406,7 +407,10 @@ export function App() {
         attribution: hazardsData?.attribution_text ?? 'UN / European Commission GDACS',
       })
       focusCoordinate(hazard.longitude, hazard.latitude, hazard.name, 2.35, true)
-      notify(`GDACS ${hazard.alert_level} 预警：${hazard.name}`, 'coral')
+      notify(
+        `GDACS ${ALERT_LEVEL_ZH[hazard.alert_level] ?? hazard.alert_level}：${hazard.name}`,
+        'coral',
+      )
     },
     [focusCoordinate, hazardsData, notify],
   )
@@ -479,12 +483,12 @@ export function App() {
         onEvent: (event) => setLiveAis((state) => reduceLiveAisEvent(state, event)),
         onConnectionChange: setLiveAisTransportConnected,
         onMalformedFrame: () =>
-          setLiveAisTransportIssue('Product WebSocket closed after an unsupported frame.'),
+          setLiveAisTransportIssue('实时船舶 WebSocket 收到不支持的帧格式，连接已关闭。'),
       })
     } catch {
       queueMicrotask(() => {
         if (!controller.signal.aborted) {
-          setLiveAisTransportIssue('Product WebSocket could not be opened.')
+          setLiveAisTransportIssue('无法建立实时船舶 WebSocket 连接。')
         }
       })
     }
@@ -1010,7 +1014,7 @@ export function App() {
     return {
       unit: 'M',
       color: '#f43f5e',
-      label: 'OBSERVED · USGS 24h 地震震级序列',
+      label: '实测 · USGS 24小时地震震级序列',
       points: quakePoints,
     }
   }, [trendTab, pointWeather, weatherStations, marine, historySummary, earthquakes])
@@ -1038,7 +1042,7 @@ export function App() {
             <OceanScopeLogo size={30} />
             <div className="brand-copy">
               <span className="brand-name">OceanScope</span>
-              <span className="real-data-pill">REAL DATA</span>
+              <span className="real-data-pill">真实官源</span>
             </div>
           </button>
 
@@ -1080,7 +1084,7 @@ export function App() {
               <Search size={13} aria-hidden="true" />
               <input
                 type="search"
-                placeholder="搜全球港口 (Shanghai / CNSHA)…"
+                placeholder="搜全球港口（上海 / 新加坡 / CNSHA）…"
                 value={searchTerm}
                 onFocus={() => setSearchOpen(true)}
                 onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
@@ -1418,7 +1422,11 @@ export function App() {
                     平台状态：
                     <strong>
                       {platform.kind === 'ready'
-                        ? platform.status.system.overall_state
+                        ? platform.status.system.overall_state === 'READY'
+                          ? '运行正常'
+                          : platform.status.system.overall_state === 'DEGRADED'
+                            ? '部分降级'
+                            : platform.status.system.overall_state
                         : platform.kind === 'error'
                           ? 'DATA UNAVAILABLE'
                           : '检查中'}
@@ -1574,10 +1582,12 @@ export function App() {
                           </strong>
                           <span>
                             {fl.altitude_ft !== null
-                              ? `${Math.round(fl.altitude_ft / 100) * 100} ft`
+                              ? `${Math.round(fl.altitude_ft / 100) * 100} 英尺`
                               : '—'}
                           </span>
-                          <small>{fl.aircraft_type ?? fl.hub_name}</small>
+                          <small>
+                            {fl.aircraft_type ?? HUB_NAME_ZH[fl.hub_name] ?? fl.hub_name}
+                          </small>
                         </button>
                       ))}
                     </div>
@@ -1621,10 +1631,18 @@ export function App() {
                           onClick={() => selectGdacsHazard(haz)}
                         >
                           <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
-                            {haz.event_type}
+                            {haz.event_type === 'TC'
+                              ? '台风'
+                              : haz.event_type === 'FL'
+                                ? '洪水'
+                                : haz.event_type === 'VO'
+                                  ? '火山'
+                                  : haz.event_type === 'TS'
+                                    ? '海啸'
+                                    : haz.event_type}
                           </span>
                           <strong>{haz.name}</strong>
-                          <span>{haz.alert_level}</span>
+                          <span>{ALERT_LEVEL_ZH[haz.alert_level] ?? haz.alert_level}</span>
                           <small>
                             {haz.severity_value !== null && haz.severity_unit
                               ? `${haz.severity_value.toFixed(0)} ${haz.severity_unit}`
@@ -1918,13 +1936,13 @@ export function App() {
                       <MetricRingGauge
                         percent={acceptancePct}
                         label="采集接受"
-                        detail="B3 近期任务平均接受率"
+                        detail="近期采集任务平均接受率"
                         color="#a78bfa"
                       />
                       <MetricRingGauge
                         percent={riskReviewPct}
                         label="风险已阅"
-                        detail="Phase 6 人工复核完成率"
+                        detail="风险规则人工复核完成率"
                         color="#34d399"
                       />
                     </div>
@@ -2140,7 +2158,7 @@ export function App() {
               <BrainCircuit size={15} className="kpi-ico is-violet" aria-hidden="true" />
               <strong>风险与证据智能</strong>
               <span className="content-pill is-alert">
-                {riskData ? `${riskData.total_indicators} 提示` : 'RULES'}
+                {riskData ? `${riskData.total_indicators} 提示` : '规则引擎'}
               </span>
             </div>
             <p>确定性规则复核 · PostGIS 围栏 · 零幻觉证据简报</p>

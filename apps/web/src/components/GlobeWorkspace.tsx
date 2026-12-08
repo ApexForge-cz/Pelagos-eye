@@ -178,7 +178,7 @@ const COVERAGE_ZONES = [
   {
     id: 'cov-finland',
     name: '芬兰湾',
-    subtext: 'Live AIS 实时试点',
+    subtext: '实时船舶试点',
     west: 23.5,
     south: 59.5,
     east: 26.5,
@@ -188,7 +188,7 @@ const COVERAGE_ZONES = [
   {
     id: 'cov-us-gulf',
     name: '美国墨西哥湾',
-    subtext: '历史 AIS 归档',
+    subtext: '历史航迹归档',
     west: -91.0,
     south: 28.0,
     east: -89.0,
@@ -1990,7 +1990,9 @@ function projectLabels(
   ]
 
   if (records.hazardsVisible) {
+    const levelZh: Record<string, string> = { Green: '绿色', Orange: '橙色', Red: '红色' }
     for (const haz of records.hazards.slice(0, 3)) {
+      const lv = levelZh[haz.alert_level] ?? haz.alert_level
       candidates.push({
         id: `haz-${haz.event_uid}`,
         text:
@@ -1999,8 +2001,8 @@ function projectLabels(
             : haz.name.slice(0, 16),
         subtext:
           haz.severity_value !== null && haz.severity_unit
-            ? `${haz.alert_level} · ${haz.severity_value.toFixed(0)} ${haz.severity_unit}`
-            : `GDACS ${haz.alert_level}`,
+            ? `${lv}预警 · ${haz.severity_value.toFixed(0)} ${haz.severity_unit}`
+            : `GDACS ${lv}预警`,
         tone: 'hazard',
         lon: haz.longitude,
         lat: haz.latitude,

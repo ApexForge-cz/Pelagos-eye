@@ -26,7 +26,7 @@ export const EARTH_MODES: readonly EarthModeMeta[] = [
     id: 'satellite',
     label: '卫星地球',
     shortLabel: '卫星',
-    badge: 'NASA BLUE MARBLE',
+    badge: 'NASA 蓝大理石影像',
     description: 'NASA 全球卫星影像 + Natural Earth 50m 立体浮雕',
     gradient: null,
     ticks: [],
@@ -36,7 +36,7 @@ export const EARTH_MODES: readonly EarthModeMeta[] = [
     id: 'terrain',
     label: '全球地形',
     shortLabel: '地形',
-    badge: 'NATURAL EARTH 50M',
+    badge: 'Natural Earth 50m 地形',
     description: '全球陆地分层设色高程 + 大洋海沟/中脊海底测深',
     gradient:
       'linear-gradient(90deg, #0b2654 0%, #19548a 26%, #3f8db5 44%, #7fb086 56%, #d9c38e 74%, #c29568 88%, #f1f5f9 100%)',
@@ -47,7 +47,7 @@ export const EARTH_MODES: readonly EarthModeMeta[] = [
     id: 'temperature',
     label: '全球温度',
     shortLabel: '温度',
-    badge: 'MODEL DATA · OPEN-METEO',
+    badge: 'MODEL DATA · Open-Meteo 气象',
     description: 'Open-Meteo 162 网格实时全球 2m 气温场（点击地球查 24h 曲线）',
     gradient:
       'linear-gradient(90deg, #1d2b7a 0%, #2563eb 20%, #06b6d4 38%, #22c55e 56%, #f59e0b 76%, #ef4444 90%, #991b1b 100%)',
@@ -58,7 +58,7 @@ export const EARTH_MODES: readonly EarthModeMeta[] = [
     id: 'wind',
     label: '全球气象',
     shortLabel: '气象',
-    badge: 'MODEL DATA · OPEN-METEO',
+    badge: 'MODEL DATA · Open-Meteo 风场',
     description: 'Open-Meteo 全球 10m 风速、云量与 162 点风向矢量场',
     gradient:
       'linear-gradient(90deg, #0b1b36 0%, #0f766e 24%, #0ea5e9 48%, #f59e0b 72%, #f43f5e 88%, #c026d3 100%)',
@@ -69,7 +69,7 @@ export const EARTH_MODES: readonly EarthModeMeta[] = [
     id: 'currents',
     label: '全球洋流',
     shortLabel: '洋流',
-    badge: 'MODEL DATA · MARINE',
+    badge: 'MODEL DATA · Open-Meteo 海洋',
     description: 'Open-Meteo Marine 全球大洋表层洋流流速、流向与有效波高',
     gradient:
       'linear-gradient(90deg, #07192e 0%, #0d4a6b 25%, #06b6d4 52%, #2dd4bf 72%, #fbbf24 88%, #f43f5e 100%)',

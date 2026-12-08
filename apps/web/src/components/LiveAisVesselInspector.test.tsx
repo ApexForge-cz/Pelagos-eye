@@ -32,7 +32,7 @@ describe('LiveAisVesselInspector', () => {
     )
 
     expect(screen.getByText('DATA UNAVAILABLE')).toBeInTheDocument()
-    expect(screen.getByText(/WebSocket is disconnected/)).toBeInTheDocument()
+    expect(screen.getByText(/WebSocket 连接已断开/)).toBeInTheDocument()
     expect(screen.queryByText('MMSI 999000001')).not.toBeInTheDocument()
   })
 
@@ -58,9 +58,7 @@ describe('LiveAisVesselInspector', () => {
         onSelect={onSelect}
       />,
     )
-    expect(
-      screen.getByRole('region', { name: 'Selected live AIS observation' }),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '已选实时 AIS 船舶观测' })).toBeInTheDocument()
     expect(screen.getByText('40.70000°, -74.01000° · WGS 84')).toBeInTheDocument()
     expect(screen.getByText('12.4 kn')).toBeInTheDocument()
     expect(screen.getByText('91.2 °')).toBeInTheDocument()
@@ -68,8 +66,8 @@ describe('LiveAisVesselInspector', () => {
       'href',
       'https://example.test/live-ais',
     )
-    expect(screen.getByText('Quality flags: TEST DATA')).toBeInTheDocument()
-    expect(screen.getByText(/fallible observations/)).toBeInTheDocument()
+    expect(screen.getByText('质量标记：TEST DATA')).toBeInTheDocument()
+    expect(screen.getByText(/可出错的无线电观测值/)).toBeInTheDocument()
   })
 
   it('keeps no coverage distinct from an empty covered result', () => {
@@ -103,8 +101,8 @@ describe('LiveAisVesselInspector', () => {
         onSelect={vi.fn()}
       />,
     )
-    expect(screen.getByText('No current observations')).toBeInTheDocument()
-    expect(screen.getByText(/does not prove vessel absence/)).toBeInTheDocument()
+    expect(screen.getByText('当前暂无船舶观测')).toBeInTheDocument()
+    expect(screen.getByText(/并不代表该海域没有船舶活动/)).toBeInTheDocument()
   })
 
   it('does not describe a disconnected or expired cached source as an empty region', () => {
@@ -121,7 +119,7 @@ describe('LiveAisVesselInspector', () => {
       />,
     )
     expect(screen.getByText('DATA UNAVAILABLE')).toBeInTheDocument()
-    expect(screen.queryByText('No current observations')).not.toBeInTheDocument()
+    expect(screen.queryByText('当前暂无船舶观测')).not.toBeInTheDocument()
 
     rerender(
       <LiveAisVesselInspector
@@ -134,7 +132,7 @@ describe('LiveAisVesselInspector', () => {
         onSelect={vi.fn()}
       />,
     )
-    expect(screen.getByText(/cache is older than/)).toBeInTheDocument()
+    expect(screen.getByText(/超过 5 分钟展示有效期/)).toBeInTheDocument()
   })
 
   it('bounds the accessible list without changing the full observation count', () => {
@@ -155,8 +153,8 @@ describe('LiveAisVesselInspector', () => {
     )
 
     expect(screen.getAllByRole('button')).toHaveLength(ACCESSIBLE_AIS_LIST_LIMIT)
-    expect(screen.getByText('Showing 100 of 105 current observations.')).toBeInTheDocument()
-    expect(screen.getByText(/TRUNCATED/)).toBeInTheDocument()
+    expect(screen.getByText('当前展示 100 / 105 条实时船位观测')).toBeInTheDocument()
+    expect(screen.getByText(/已截断展示/)).toBeInTheDocument()
   })
 
   it('hides the list and selection as soon as a fresh snapshot is required', () => {
@@ -168,10 +166,8 @@ describe('LiveAisVesselInspector', () => {
         onSelect={vi.fn()}
       />,
     )
-    expect(screen.getByText('FRESH SNAPSHOT REQUIRED')).toBeInTheDocument()
-    expect(
-      screen.queryByRole('region', { name: 'Selected live AIS observation' }),
-    ).not.toBeInTheDocument()
+    expect(screen.getByText('需重新同步快照')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '已选实时 AIS 船舶观测' })).not.toBeInTheDocument()
   })
 
   it('removes an observation after its five-minute display window without a new event', async () => {
@@ -188,6 +184,6 @@ describe('LiveAisVesselInspector', () => {
     await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
 
     expect(screen.queryByText('MMSI 999000001')).not.toBeInTheDocument()
-    expect(screen.getByText('No current observations')).toBeInTheDocument()
+    expect(screen.getByText('当前暂无船舶观测')).toBeInTheDocument()
   })
 })

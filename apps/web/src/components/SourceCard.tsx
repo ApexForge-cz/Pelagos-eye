@@ -1,6 +1,20 @@
 import type { SourceStatus } from '../api/status'
 import { StateBadge } from './StateBadge'
 
+const RUN_STATUS_ZH: Record<string, string> = {
+  succeeded: '成功',
+  failed: '失败',
+  running: '运行中',
+  partial: '部分成功',
+}
+
+const REDIST_STATUS_ZH: Record<string, string> = {
+  verified_public: '已核验公开',
+  attribution_required: '署名公开',
+  restricted: '受限待审',
+  pending_review: '待合规复核',
+}
+
 export function SourceCard({ source }: { source: SourceStatus }) {
   const run = source.latest_usable_run ?? source.latest_run
 
@@ -15,14 +29,21 @@ export function SourceCard({ source }: { source: SourceStatus }) {
       </div>
 
       <p className={`availability ${source.has_usable_data ? '' : 'unavailable'}`}>
-        {source.availability}
+        {source.availability === 'AVAILABLE' ? '数据可用' : source.availability}
       </p>
 
       <dl className="source-facts">
         <Fact label="数据版本" value={source.latest_version?.data_version ?? '未产生版本'} />
         <Fact label="获取时间" value={formatUtc(source.latest_version?.retrieved_at)} />
         <Fact label="可用批次完成" value={formatUtc(run?.finished_at)} />
-        <Fact label="最新运行状态" value={source.latest_run?.status ?? '无运行记录'} />
+        <Fact
+          label="最新运行状态"
+          value={
+            source.latest_run
+              ? (RUN_STATUS_ZH[source.latest_run.status] ?? source.latest_run.status)
+              : '无运行记录'
+          }
+        />
         <Fact
           label="可用批次：接受 / 拒绝"
           value={run ? `${run.records_accepted} / ${run.records_rejected}` : '无运行记录'}
@@ -33,7 +54,10 @@ export function SourceCard({ source }: { source: SourceStatus }) {
             source.state === 'CACHED' ? source.cache_age_seconds : source.freshness.age_seconds,
           )}
         />
-        <Fact label="再分发" value={source.redistribution_status} />
+        <Fact
+          label="再分发策略"
+          value={REDIST_STATUS_ZH[source.redistribution_status] ?? source.redistribution_status}
+        />
       </dl>
 
       {source.quality_issues.length > 0 && (

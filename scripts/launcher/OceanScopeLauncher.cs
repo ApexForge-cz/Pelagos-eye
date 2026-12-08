@@ -182,14 +182,14 @@ namespace OceanScopeLauncherApp
         {
             _repoRoot = repoRoot;
 
-            Text = "OceanScope One-Click Launcher  ·  Global Maritime Intelligence";
+            Text = "OceanScope 一键启动控制台  ·  全球港航态势感知平台";
             ClientSize = new Size(700, 560);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = _bg;
             ForeColor = _text;
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular);
 
             try
             {
@@ -246,39 +246,39 @@ namespace OceanScopeLauncherApp
             Controls.Add(header);
 
             Label lblKicker = new Label();
-            lblKicker.Text = "OCEANSCOPE MARITIME INTELLIGENCE  ·  REAL OFFICIAL DATA";
+            lblKicker.Text = "OCEANSCOPE 全球海事智能平台  ·  真实官方数据源";
             lblKicker.ForeColor = Color.FromArgb(251, 191, 36);
             lblKicker.BackColor = Color.Transparent;
-            lblKicker.Font = new Font("Segoe UI", 8.0f, FontStyle.Bold);
+            lblKicker.Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold);
             lblKicker.Location = new Point(22, 12);
             lblKicker.AutoSize = true;
             header.Controls.Add(lblKicker);
 
             Label lblTitle = new Label();
-            lblTitle.Text = "OceanScope  —  One-Click Command Launcher";
+            lblTitle.Text = "OceanScope  —  一键启动与健康控制台";
             lblTitle.ForeColor = Color.White;
             lblTitle.BackColor = Color.Transparent;
-            lblTitle.Font = new Font("Segoe UI", 15.5f, FontStyle.Bold);
+            lblTitle.Font = new Font("Microsoft YaHei UI", 14.5f, FontStyle.Bold);
             lblTitle.Location = new Point(20, 30);
             lblTitle.AutoSize = true;
             header.Controls.Add(lblTitle);
 
             Label lblSub = new Label();
             lblSub.UseMnemonic = false;
-            lblSub.Text = "Starts PostGIS, Redis, FastAPI (:8010), 3D Globe UI (:5173) & Syncs Live USGS + Open-Meteo Feeds";
+            lblSub.Text = "一键拉起 PostGIS、Redis、后端接口 (:8010)、3D 地球界面 (:5173) 并同步 USGS 与 Open-Meteo 实时源";
             lblSub.ForeColor = Color.FromArgb(203, 213, 225);
             lblSub.BackColor = Color.Transparent;
-            lblSub.Font = new Font("Segoe UI", 8.4f, FontStyle.Regular);
+            lblSub.Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Regular);
             lblSub.Location = new Point(22, 60);
             lblSub.AutoSize = true;
             header.Controls.Add(lblSub);
 
             _lblOverall = new Label();
-            _lblOverall.Text = "CHECKING...";
+            _lblOverall.Text = "检测中...";
             _lblOverall.TextAlign = ContentAlignment.MiddleCenter;
             _lblOverall.BackColor = Color.FromArgb(30, 41, 59);
             _lblOverall.ForeColor = Color.FromArgb(226, 232, 240);
-            _lblOverall.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            _lblOverall.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
             _lblOverall.Location = new Point(526, 24);
             _lblOverall.Size = new Size(152, 30);
             header.Controls.Add(_lblOverall);
@@ -288,23 +288,23 @@ namespace OceanScopeLauncherApp
             Controls.Add(statusCard);
 
             Label lblStTitle = new Label();
-            lblStTitle.Text = "LIVE SYSTEM & OFFICIAL SOURCE HEALTH (AUTO-REFRESH 5s)";
-            lblStTitle.Font = new Font("Segoe UI", 8.1f, FontStyle.Bold);
+            lblStTitle.Text = "系统与官方数据源实时健康巡检（每 5 秒自动刷新）";
+            lblStTitle.Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold);
             lblStTitle.ForeColor = _muted;
             lblStTitle.Location = new Point(14, 10);
             lblStTitle.AutoSize = true;
             statusCard.Controls.Add(lblStTitle);
 
-            Button btnRefresh = CreateSmallButton("Refresh Now", 556, 6, 94, 24, _tileOff, _text);
+            Button btnRefresh = CreateSmallButton("立即刷新", 556, 6, 94, 24, _tileOff, _text);
             btnRefresh.Click += delegate { RefreshStatusAsync(); };
             statusCard.Controls.Add(btnRefresh);
 
-            _lblDocker  = CreateHealthTile("Docker Engine: checking...", 14, 36, 204);
-            _lblApi     = CreateHealthTile("FastAPI (:8010): ...", 228, 36, 204);
-            _lblUi      = CreateHealthTile("3D Globe UI (:5173): ...", 442, 36, 208);
-            _lblDbRedis = CreateHealthTile("PostGIS & Redis: ...", 14, 70, 204);
-            _lblSources = CreateHealthTile("Official Sources: ...", 228, 70, 204);
-            _lblWeather = CreateHealthTile("Wind Field Model: ...", 442, 70, 208);
+            _lblDocker  = CreateHealthTile("Docker 引擎：检测中...", 14, 36, 204);
+            _lblApi     = CreateHealthTile("后端接口 (:8010)：...", 228, 36, 204);
+            _lblUi      = CreateHealthTile("3D 界面 (:5173)：...", 442, 36, 208);
+            _lblDbRedis = CreateHealthTile("PostGIS & Redis：...", 14, 70, 204);
+            _lblSources = CreateHealthTile("官方数据源：...", 228, 70, 204);
+            _lblWeather = CreateHealthTile("全球海况风场：...", 442, 70, 208);
             statusCard.Controls.Add(_lblDocker);
             statusCard.Controls.Add(_lblApi);
             statusCard.Controls.Add(_lblUi);
@@ -315,10 +315,10 @@ namespace OceanScopeLauncherApp
             _lblPrereq = new Label();
             _lblPrereq.UseMnemonic = false;
             _lblPrereq.Text = _repoRoot != null
-                ? "Checking Docker, Python venv, Node.js..."
-                : "Repository folder not found.";
+                ? "正在检测 Docker、Python 虚拟环境与 Node.js..."
+                : "未找到项目根目录。";
             _lblPrereq.ForeColor = _muted;
-            _lblPrereq.Font = new Font("Segoe UI", 8.0f, FontStyle.Regular);
+            _lblPrereq.Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Regular);
             _lblPrereq.Location = new Point(14, 108);
             _lblPrereq.Size = new Size(636, 18);
             _lblPrereq.AutoEllipsis = true;
@@ -328,31 +328,31 @@ namespace OceanScopeLauncherApp
             Panel ctrlCard = CreateCard(18, 250, 664, 118);
             Controls.Add(ctrlCard);
 
-            Button btnStart = CreateActionButton("▶  Start OceanScope (Full Stack + Live Data Sync)", 14, 14, 396, 46, _emerald, Color.FromArgb(6, 20, 14), 10.2f);
+            Button btnStart = CreateActionButton("▶  一键启动 OceanScope（全栈服务 + 官源同步）", 14, 14, 396, 46, _emerald, Color.FromArgb(6, 20, 14), 10.0f);
             btnStart.Enabled = (_repoRoot != null);
             btnStart.Click += delegate { RunAction("Start"); };
             ctrlCard.Controls.Add(btnStart);
 
-            Button btnSync = CreateActionButton("↻  Sync USGS 24h & Marine", 418, 14, 232, 46, _teal, Color.FromArgb(6, 20, 20), 9.6f);
+            Button btnSync = CreateActionButton("↻  同步 USGS 地震与海况", 418, 14, 232, 46, _teal, Color.FromArgb(6, 20, 20), 9.4f);
             btnSync.Enabled = (_repoRoot != null);
             btnSync.Click += delegate { RunAction("SyncFeeds"); };
             ctrlCard.Controls.Add(btnSync);
 
-            Button btnStop = CreateActionButton("■ Stop Safely (Keep Data)", 14, 70, 204, 34, Color.FromArgb(76, 17, 29), Color.FromArgb(254, 205, 211), 8.9f);
+            Button btnStop = CreateActionButton("■ 安全停止（保留数据）", 14, 70, 204, 34, Color.FromArgb(76, 17, 29), Color.FromArgb(254, 205, 211), 8.8f);
             btnStop.FlatAppearance.BorderColor = _coral;
             btnStop.FlatAppearance.BorderSize = 1;
             btnStop.Enabled = (_repoRoot != null);
             btnStop.Click += delegate { RunAction("Stop"); };
             ctrlCard.Controls.Add(btnStop);
 
-            Button btnStatus = CreateActionButton("Full Health Report", 226, 70, 204, 34, _tileOff, _text, 8.9f);
+            Button btnStatus = CreateActionButton("完整健康状态报告", 226, 70, 204, 34, _tileOff, _text, 8.8f);
             btnStatus.FlatAppearance.BorderColor = _border;
             btnStatus.FlatAppearance.BorderSize = 1;
             btnStatus.Enabled = (_repoRoot != null);
             btnStatus.Click += delegate { RunAction("Status"); };
             ctrlCard.Controls.Add(btnStatus);
 
-            Button btnLogs = CreateActionButton("View Runtime Logs", 438, 70, 212, 34, Color.FromArgb(51, 35, 14), Color.FromArgb(253, 230, 138), 8.9f);
+            Button btnLogs = CreateActionButton("查看运行日志", 438, 70, 212, 34, Color.FromArgb(51, 35, 14), Color.FromArgb(253, 230, 138), 8.8f);
             btnLogs.FlatAppearance.BorderColor = _gold;
             btnLogs.FlatAppearance.BorderSize = 1;
             btnLogs.Enabled = (_repoRoot != null);
@@ -363,19 +363,19 @@ namespace OceanScopeLauncherApp
             Panel linkCard = CreateCard(18, 380, 664, 58);
             Controls.Add(linkCard);
 
-            Button btnOpenUi = CreateSmallButton("Open 3D Command Center (:5173)", 14, 12, 214, 34, Color.FromArgb(20, 56, 86), Color.FromArgb(186, 230, 253));
+            Button btnOpenUi = CreateSmallButton("打开 3D 指挥中心 (:5173)", 14, 12, 214, 34, Color.FromArgb(20, 56, 86), Color.FromArgb(186, 230, 253));
             btnOpenUi.Click += delegate { OpenTarget("http://localhost:5173/"); };
             linkCard.Controls.Add(btnOpenUi);
 
-            Button btnOpenApi = CreateSmallButton("API Docs (:8010/docs)", 236, 12, 150, 34, Color.FromArgb(14, 58, 52), Color.FromArgb(153, 246, 228));
+            Button btnOpenApi = CreateSmallButton("接口文档 (:8010/docs)", 236, 12, 150, 34, Color.FromArgb(14, 58, 52), Color.FromArgb(153, 246, 228));
             btnOpenApi.Click += delegate { OpenTarget("http://127.0.0.1:8010/docs"); };
             linkCard.Controls.Add(btnOpenApi);
 
-            Button btnStatusJson = CreateSmallButton("Live Status JSON", 394, 12, 126, 34, _tileOff, _text);
+            Button btnStatusJson = CreateSmallButton("实时状态 JSON", 394, 12, 126, 34, _tileOff, _text);
             btnStatusJson.Click += delegate { OpenTarget("http://127.0.0.1:8010/system/status"); };
             linkCard.Controls.Add(btnStatusJson);
 
-            Button btnFolder = CreateSmallButton("Open Repo Folder", 528, 12, 122, 34, _tileOff, _text);
+            Button btnFolder = CreateSmallButton("打开项目目录", 528, 12, 122, 34, _tileOff, _text);
             btnFolder.Enabled = (_repoRoot != null);
             btnFolder.Click += delegate { if (_repoRoot != null) OpenTarget(_repoRoot); };
             linkCard.Controls.Add(btnFolder);
@@ -385,8 +385,8 @@ namespace OceanScopeLauncherApp
             Controls.Add(infoCard);
 
             Label lblInfoTitle = new Label();
-            lblInfoTitle.Text = "REAL OFFICIAL DATA COVERAGE (ZERO FABRICATED DATA)";
-            lblInfoTitle.Font = new Font("Segoe UI", 8.0f, FontStyle.Bold);
+            lblInfoTitle.Text = "真实官方与开放数据覆盖清单（零伪造生产数据）";
+            lblInfoTitle.Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold);
             lblInfoTitle.ForeColor = Color.FromArgb(251, 191, 36);
             lblInfoTitle.Location = new Point(14, 10);
             lblInfoTitle.AutoSize = true;
@@ -395,10 +395,10 @@ namespace OceanScopeLauncherApp
             Label lblInfoBody = new Label();
             lblInfoBody.UseMnemonic = false;
             lblInfoBody.Text =
-                "• Ports: UNECE UN/LOCODE (17,600 public ports)   • Live AIS: Pelyr OPEN-AIS (Gulf of Finland pilot, non-persistent)\n" +
-                "• Earthquakes: USGS 24h GeoJSON (LIVE)   • Weather/Wind: Open-Meteo 18-lane Vector Field (MODEL DATA)   • History: NOAA U.S. Gulf";
+                "• 港口：UNECE UN/LOCODE (17,600 公开港口)   • 实时船舶：Pelyr + Fintraffic 官方免密钥 AIS & 靠港\n" +
+                "• 灾情/地震：USGS 24h + 联合国 GDACS 台风   • 气象洋流：Open-Meteo 162 全球网格   • 独立航班：adsb.lol + adsbdb";
             lblInfoBody.ForeColor = Color.FromArgb(203, 213, 225);
-            lblInfoBody.Font = new Font("Segoe UI", 8.0f, FontStyle.Regular);
+            lblInfoBody.Font = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular);
             lblInfoBody.Location = new Point(14, 30);
             lblInfoBody.Size = new Size(638, 36);
             infoCard.Controls.Add(lblInfoBody);
@@ -406,9 +406,9 @@ namespace OceanScopeLauncherApp
             // Bottom Toast Status Line
             _lblToast = new Label();
             _lblToast.UseMnemonic = false;
-            _lblToast.Text = "Ready. Click Start OceanScope to launch PostGIS, Redis, FastAPI, 3D Globe UI & refresh live official feeds.";
+            _lblToast.Text = "就绪。点击“一键启动 OceanScope”即可启动全部容器、前后端服务并自动打开 3D 指挥中心。";
             _lblToast.ForeColor = _muted;
-            _lblToast.Font = new Font("Segoe UI", 8.1f, FontStyle.Regular);
+            _lblToast.Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Regular);
             _lblToast.Location = new Point(20, 534);
             _lblToast.Size = new Size(660, 18);
             Controls.Add(_lblToast);
@@ -571,51 +571,51 @@ namespace OceanScopeLauncherApp
                         Color warnFg = Color.FromArgb(253, 230, 138);
 
                         SetTile(_lblDocker,
-                            dockerUp ? "● Docker: Running" : (hasDocker ? "○ Docker: Stopped" : "○ Docker: Missing"),
+                            dockerUp ? "● Docker：运行中" : (hasDocker ? "○ Docker：已停止" : "○ Docker：未安装"),
                             dockerUp ? okBg : warnBg, dockerUp ? okFg : warnFg);
 
                         SetTile(_lblApi,
-                            apiOk ? "● FastAPI (:8010): LIVE" : "○ FastAPI (:8010): Stopped",
+                            apiOk ? "● 后端 (:8010)：运行中" : "○ 后端 (:8010)：已停止",
                             apiOk ? okBg : _tileOff, apiOk ? okFg : _muted);
 
                         SetTile(_lblUi,
-                            uiOk ? "● 3D UI (:5173): LIVE" : "○ 3D UI (:5173): Stopped",
+                            uiOk ? "● 3D 界面 (:5173)：运行中" : "○ 3D 界面 (:5173)：已停止",
                             uiOk ? okBg : _tileOff, uiOk ? okFg : _muted);
 
                         SetTile(_lblDbRedis,
-                            (dbOk && redisOk) ? "● PostGIS & Redis: LIVE" : (apiOk ? "◐ DB/Redis: Degraded" : "○ DB & Redis: Stopped"),
+                            (dbOk && redisOk) ? "● PostGIS & Redis：正常" : (apiOk ? "◐ 数据库/缓存：降级" : "○ 数据库与缓存：已停止"),
                             (dbOk && redisOk) ? okBg : (apiOk ? warnBg : _tileOff),
                             (dbOk && redisOk) ? okFg : (apiOk ? warnFg : _muted));
 
                         SetTile(_lblSources,
-                            totalSources > 0 ? string.Format("● Official Sources: {0}/{1}", usableSources, totalSources) : "○ Official Sources: N/A",
+                            totalSources > 0 ? string.Format("● 官方源可用：{0}/{1}", usableSources, totalSources) : "○ 官方源：未启动",
                             (usableSources > 0 && usableSources == totalSources) ? okBg : (usableSources > 0 ? warnBg : _tileOff),
                             (usableSources > 0 && usableSources == totalSources) ? okFg : (usableSources > 0 ? warnFg : _muted));
 
                         SetTile(_lblWeather,
-                            wxOk ? "● Wind Field: MODEL DATA" : "○ Wind Field: Stopped",
+                            wxOk ? "● 全球风场：MODEL DATA" : "○ 全球风场：未启动",
                             wxOk ? okBg : _tileOff, wxOk ? okFg : _muted);
 
                         if (healthyCount == 6)
                         {
-                            SetTile(_lblOverall, "● ALL 6 HEALTHY", okBg, okFg);
+                            SetTile(_lblOverall, "● 6/6 全部正常", okBg, okFg);
                         }
                         else if (healthyCount > 0)
                         {
-                            SetTile(_lblOverall, string.Format("◐ {0}/6 RUNNING", healthyCount), warnBg, warnFg);
+                            SetTile(_lblOverall, string.Format("◐ {0}/6 运行中", healthyCount), warnBg, warnFg);
                         }
                         else
                         {
-                            SetTile(_lblOverall, "○ STOPPED", _tileOff, _muted);
+                            SetTile(_lblOverall, "○ 已停止", _tileOff, _muted);
                         }
 
                         if (_repoRoot != null)
                         {
                             _lblPrereq.Text = string.Format(
-                                "Tools: Docker {0}  |  API Venv {1}  |  Node {2}  |  Repo: {3}",
-                                hasDocker ? "OK" : "MISSING",
-                                hasVenv ? "OK" : "MISSING",
-                                hasNode ? "OK" : "MISSING",
+                                "环境检测：Docker {0}  |  Python 虚拟环境 {1}  |  Node {2}  |  目录：{3}",
+                                hasDocker ? "正常" : "缺失",
+                                hasVenv ? "正常" : "缺失",
+                                hasNode ? "正常" : "缺失",
                                 _repoRoot);
                         }
                     });

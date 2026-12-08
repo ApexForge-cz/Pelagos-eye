@@ -97,6 +97,11 @@ import {
   stepAnimatedSatellites,
   type AnimatedSatelliteOrbiter,
 } from './globeSpaceLayer'
+import {
+  GLOBE_LINE_HIT_THRESHOLD,
+  GLOBE_POINTS_HIT_THRESHOLD,
+  pickBestSelectableHit,
+} from './globeRaycast'
 import type { MapSelection } from './MapWorkspace'
 
 export type { EarthLayerMode }
@@ -1075,6 +1080,8 @@ export function GlobeWorkspace({
     }
 
     const raycaster = new Raycaster()
+    raycaster.params.Line.threshold = GLOBE_LINE_HIT_THRESHOLD
+    raycaster.params.Points.threshold = GLOBE_POINTS_HIT_THRESHOLD
     const pointer = new Vector2()
     const setPointer = (event: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect()
@@ -1082,18 +1089,18 @@ export function GlobeWorkspace({
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
     }
-    const intersectSelectable = () => {
+    const intersectSelectable = (earthHitDistance: number | null) => {
       const targets: Object3D[] = [
-        ...(satellitesGroupRef.current?.children ?? []),
         ...(markersRef.current?.children ?? []),
         ...(weatherGroupRef.current?.children ?? []),
         ...(hazardsGroupRef.current?.children ?? []),
-        ...(aviationGroupRef.current?.children ?? []),
         ...(fintrafficGroupRef.current?.children ?? []),
+        ...(aviationGroupRef.current?.children ?? []),
         ...(voyagesGroupRef.current?.children ?? []),
         ...(corridorsGroupRef.current?.children ?? []),
+        ...(satellitesGroupRef.current?.children ?? []),
       ]
-      return firstSelectable(raycaster.intersectObjects(targets, true))
+      return pickBestSelectableHit(raycaster.intersectObjects(targets, true), earthHitDistance)
     }
     const isMeteoClickActive = () =>
       inspectMarineRef.current ||
@@ -1112,13 +1119,13 @@ export function GlobeWorkspace({
         return
       }
       setPointer(event)
-      const hitObj = intersectSelectable()
+      const hit = raycaster.intersectObject(earth, false)[0]
+      const hitObj = intersectSelectable(hit ? hit.distance : null)
       renderer.domElement.style.cursor = hitObj
         ? 'pointer'
         : isMeteoClickActive()
           ? 'crosshair'
           : 'grab'
-      const hit = raycaster.intersectObject(earth, false)[0]
       if (!hit) {
         setHoverMeteo(null)
         return
@@ -1143,7 +1150,8 @@ export function GlobeWorkspace({
         return
       }
       setPointer(event)
-      const hitObj = intersectSelectable()
+      const hit = raycaster.intersectObject(earth, false)[0]
+      const hitObj = intersectSelectable(hit ? hit.distance : null)
       const satellite = hitObj?.userData.satellite as SatelliteOrbitRecord | undefined
       if (satellite) {
         callbacksRef.current.onSatelliteSelection?.(satellite)
@@ -1185,7 +1193,6 @@ export function GlobeWorkspace({
         return
       }
       if (!isMeteoClickActive()) return
-      const hit = raycaster.intersectObject(earth, false)[0]
       if (!hit) return
       const { longitude, latitude } = vectorToLonLat(
         globe.worldToLocal(hit.point.clone()).normalize(),
@@ -2528,20 +2535,6 @@ function vectorToLonLat(vector: Vector3) {
     longitude: radiansToDegrees(Math.atan2(vector.x, vector.z)),
     latitude: radiansToDegrees(Math.asin(vector.y)),
   }
-}
-
-function firstSelectable(intersections: Array<{ object: Object3D }>) {
-  return intersections.find(
-    ({ object }) =>
-      object.userData.satellite ||
-      object.userData.voyage ||
-      object.userData.selection ||
-      object.userData.vessel ||
-      object.userData.flight ||
-      object.userData.hazard ||
-      object.userData.fintrafficVessel ||
-      object.userData.corridor,
-  )?.object
 }
 
 function disposeObject(object: Object3D) {

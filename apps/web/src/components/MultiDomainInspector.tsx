@@ -8,6 +8,14 @@ import type {
 } from '../api/maritimeLive'
 import type { SatelliteOrbitRecord } from '../api/space'
 import {
+  getAircraftProfile,
+  getCorridorProfile,
+  getHazardProfile,
+  getSatelliteProfile,
+  getShipTypeProfile,
+  getSubmarineCableProfile,
+} from './domainProfiles'
+import {
   ALERT_LEVEL_ZH,
   HAZARD_TYPE_ZH,
   HUB_NAME_ZH,
@@ -51,6 +59,11 @@ export function MultiDomainInspector({
     const { flight } = selection
     const route = flight.route
     const hubZh = HUB_NAME_ZH[flight.hub_name] ?? flight.hub_name
+    const aircraftProfile = getAircraftProfile(
+      flight.aircraft_type,
+      flight.altitude_ft,
+      flight.vertical_rate_fpm,
+    )
     return (
       <div className="inspector-body detail-card">
         <div className="detail-head">
@@ -62,6 +75,14 @@ export function MultiDomainInspector({
             </h3>
           </div>
           <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <div className="detail-brief-box">
+          <span className="detail-brief-tag">机型与飞行阶段 · DERIVED</span>
+          <p>
+            <strong>{aircraftProfile.modelDesc}</strong> · 当前处于
+            <strong>{aircraftProfile.flightPhase}</strong>。
+          </p>
         </div>
 
         {route ? (
@@ -169,6 +190,7 @@ export function MultiDomainInspector({
     const { hazard } = selection
     const typeZh = HAZARD_TYPE_ZH[hazard.event_type] ?? hazard.event_type_label
     const alertZh = ALERT_LEVEL_ZH[hazard.alert_level] ?? hazard.alert_level
+    const hazardBrief = getHazardProfile(hazard.event_type, hazard.alert_level)
     return (
       <div className="inspector-body detail-card">
         <div className="detail-head">
@@ -187,6 +209,11 @@ export function MultiDomainInspector({
           >
             {alertZh}
           </span>
+        </div>
+
+        <div className="detail-brief-box is-alert">
+          <span className="detail-brief-tag">灾情类型与预警解读</span>
+          <p>{hazardBrief}</p>
         </div>
 
         <dl className="detail-facts">
@@ -258,6 +285,7 @@ export function MultiDomainInspector({
     const navZh = vessel.nav_status_label
       ? (NAV_STATUS_TEXT_ZH[vessel.nav_status_label] ?? vessel.nav_status_label)
       : '航行状态未知'
+    const shipBrief = getShipTypeProfile(vessel.ship_type_label)
     return (
       <div className="inspector-body detail-card">
         <div className="detail-head">
@@ -266,6 +294,11 @@ export function MultiDomainInspector({
             <h3>{vessel.name ?? `MMSI ${vessel.mmsi}`}</h3>
           </div>
           <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <div className="detail-brief-box is-emerald">
+          <span className="detail-brief-tag">船型与作业简介</span>
+          <p>{shipBrief}</p>
         </div>
 
         <dl className="detail-facts">
@@ -333,6 +366,7 @@ export function MultiDomainInspector({
 
   if (selection.kind === 'satellite') {
     const { satellite } = selection
+    const profile = getSatelliteProfile(satellite)
     const catZh =
       satellite.category === 'station'
         ? '载人空间站'
@@ -349,7 +383,20 @@ export function MultiDomainInspector({
           <span className="content-pill is-model">MODEL DATA</span>
         </div>
 
+        <div className="detail-brief-box is-amber">
+          <span className="detail-brief-tag">航天器参考档案 · {profile.missionRole}</span>
+          <p>{profile.summary}</p>
+        </div>
+
         <dl className="detail-facts">
+          <div>
+            <dt>运营机构 / 任务归属</dt>
+            <dd>{profile.operator}</dd>
+          </div>
+          <div>
+            <dt>发射与部署背景</dt>
+            <dd>{profile.launchInfo}</dd>
+          </div>
           <div>
             <dt>官方目标名 / NORAD 编号 / 国际代号</dt>
             <dd>
@@ -391,12 +438,20 @@ export function MultiDomainInspector({
                 satellite.longitude,
                 satellite.latitude,
                 satellite.display_name,
-                2.35,
+                3.28,
               )
             }
           >
-            定位卫星星下点
+            全景定位航天器
           </button>
+          <a
+            className="mini-action-btn"
+            href={profile.officialUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            官方项目资料 ↗
+          </a>
           {onClose && (
             <button type="button" className="mini-action-btn" onClick={onClose}>
               关闭详情
@@ -422,6 +477,7 @@ export function MultiDomainInspector({
     const shipTypeZh = voyage.ship_type_label
       ? (SHIP_TYPE_ZH[voyage.ship_type_label] ?? voyage.ship_type_label)
       : '商业船舶'
+    const shipBrief = getShipTypeProfile(voyage.ship_type_label)
     return (
       <div className="inspector-body detail-card">
         <div className="detail-head">
@@ -444,6 +500,11 @@ export function MultiDomainInspector({
             <strong>{last?.un_locode ?? '下一港'}</strong>
             <span>{last?.name ?? '—'}</span>
           </div>
+        </div>
+
+        <div className="detail-brief-box is-amber">
+          <span className="detail-brief-tag">船舶类型与航次概况</span>
+          <p>{shipBrief}</p>
         </div>
 
         <dl className="detail-facts">
@@ -504,6 +565,7 @@ export function MultiDomainInspector({
 
   if (selection.kind === 'cable') {
     const { cable } = selection
+    const profile = getSubmarineCableProfile(cable)
     const midSeg = cable.segments[0]
     const midPt = midSeg?.[Math.floor(midSeg.length / 2)]
     return (
@@ -516,10 +578,19 @@ export function MultiDomainInspector({
           <span className="state-badge is-live">{selection.sourceState}</span>
         </div>
 
+        <div className="detail-brief-box is-amber">
+          <span className="detail-brief-tag">跨洋海缆档案 · {profile.spanRegion}</span>
+          <p>{profile.summary}</p>
+        </div>
+
         <dl className="detail-facts">
           <div>
             <dt>估算跨洋总长</dt>
             <dd>约 {cable.length_km_est.toLocaleString()} 公里</dd>
+          </div>
+          <div>
+            <dt>跨洋覆盖海域 (DERIVED)</dt>
+            <dd>{profile.spanRegion}</dd>
           </div>
           <div>
             <dt>主要海缆主干段数</dt>
@@ -532,11 +603,19 @@ export function MultiDomainInspector({
             <button
               type="button"
               className="mini-action-btn"
-              onClick={() => onFocusCoordinate(midPt.longitude, midPt.latitude, cable.name, 2.35)}
+              onClick={() => onFocusCoordinate(midPt.longitude, midPt.latitude, cable.name, 2.55)}
             >
               居中查看该光缆
             </button>
           )}
+          <a
+            className="mini-action-btn"
+            href={profile.officialUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            TeleGeography 档案 ↗
+          </a>
           {onClose && (
             <button type="button" className="mini-action-btn" onClick={onClose}>
               关闭详情
@@ -554,6 +633,7 @@ export function MultiDomainInspector({
 
   // Maritime corridor inspector
   const { corridor } = selection
+  const corridorProfile = getCorridorProfile(corridor.corridor_id)
   const mid = corridor.waypoints[Math.floor(corridor.waypoints.length / 2)]
   return (
     <div className="inspector-body detail-card">
@@ -563,6 +643,11 @@ export function MultiDomainInspector({
           <h3>{corridor.name}</h3>
         </div>
         <span className="content-pill is-model">MODEL DATA</span>
+      </div>
+
+      <div className="detail-brief-box is-teal">
+        <span className="detail-brief-tag">航道战略定位 · {corridorProfile.role}</span>
+        <p>{corridorProfile.summary}</p>
       </div>
 
       <dl className="detail-facts">

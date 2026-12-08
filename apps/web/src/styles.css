@@ -2810,6 +2810,55 @@ p {
   text-transform: uppercase;
 }
 
+.detail-brief-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  padding: 0.45rem 0.56rem;
+  border-radius: 6px;
+  border: 1px solid rgb(56 189 248 / 28%);
+  border-left: 3px solid var(--cyan);
+  background: rgb(14 26 44 / 72%);
+}
+
+.detail-brief-box.is-amber {
+  border-color: rgb(251 191 36 / 32%);
+  border-left-color: #fbbf24;
+  background: rgb(32 24 12 / 64%);
+}
+
+.detail-brief-box.is-teal {
+  border-color: rgb(45 212 191 / 30%);
+  border-left-color: var(--teal);
+  background: rgb(12 30 34 / 68%);
+}
+
+.detail-brief-box.is-emerald {
+  border-color: rgb(52 211 153 / 30%);
+  border-left-color: var(--green);
+  background: rgb(10 30 24 / 68%);
+}
+
+.detail-brief-box.is-alert {
+  border-color: rgb(244 63 94 / 34%);
+  border-left-color: var(--coral);
+  background: rgb(36 14 22 / 68%);
+}
+
+.detail-brief-tag {
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: var(--text-strong);
+  letter-spacing: 0.02em;
+}
+
+.detail-brief-box p {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.48;
+  color: var(--text);
+}
+
 .detail-facts {
   display: flex;
   flex-direction: column;

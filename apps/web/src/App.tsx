@@ -100,6 +100,11 @@ import {
   IntelligenceDrawer,
   RiskCenterDrawer,
 } from './components/WorkspaceDrawers'
+import {
+  decodeUnLocodeFunctions,
+  getEarthquakeAssessment,
+  getSeaWeatherAssessment,
+} from './components/domainProfiles'
 import { ALERT_LEVEL_ZH, HUB_NAME_ZH } from './components/zhLabels'
 
 const MapWorkspace = lazy(async () => {
@@ -2171,6 +2176,9 @@ export function App() {
                     pointWeather={pointWeather}
                     pointWeatherLoading={pointWeatherLoading}
                     weatherMeta={weatherField}
+                    onFocusCoordinate={(lon, lat, label, dist) =>
+                      focusCoordinate(lon, lat, label, dist ?? 2.15, false)
+                    }
                   />
                 ) : (
                   <div className="right-scroll-stack">
@@ -2429,17 +2437,20 @@ function SelectionInspector({
   pointWeather,
   pointWeatherLoading,
   weatherMeta,
+  onFocusCoordinate,
 }: {
   selected: MapSelection
   marine: LayerLoadState<MarineForecastRecord> | null
   pointWeather: PointWeatherData | null
   pointWeatherLoading: boolean
   weatherMeta: WeatherFieldData | null
+  onFocusCoordinate: (lon: number, lat: number, label: string, dist?: number) => void
 }) {
   if (selected.kind === 'port') {
     const { record } = selected
+    const decodedFn = decodeUnLocodeFunctions(record.function_code)
     return (
-      <div className="inspector-body">
+      <div className="inspector-body detail-card">
         <div className="inspector-title">
           <Anchor size={14} aria-hidden="true" />
           <h3>{record.name}</h3>
@@ -2447,9 +2458,17 @@ function SelectionInspector({
         <p className="inspector-sub">
           {record.un_locode ?? record.source_record_id} · {record.country_code}
         </p>
+        <div className="detail-brief-box">
+          <span className="detail-brief-tag">港口口岸简介 · UN/LOCODE 官方登记</span>
+          <p>
+            联合国欧洲经济委员会 (UNECE) 登记的国际贸易与海事口岸节点，具备
+            <strong>{decodedFn}</strong>
+            等物流枢纽职能，用于全球港口定位与航次起讫点核验。
+          </p>
+        </div>
         <dl className="fact-list">
           <Fact label="坐标" value={formatCoordinate(record.latitude, record.longitude)} />
-          <Fact label="功能码" value={record.function_code ?? '—'} />
+          <Fact label="口岸功能" value={decodedFn} />
           <Fact
             label="来源与状态"
             value={`${record.provenance.source_display_name} · ${record.provenance.source_state}`}
@@ -2461,6 +2480,19 @@ function SelectionInspector({
             value={record.quality_flags.length > 0 ? record.quality_flags.join(', ') : '无异常标记'}
           />
         </dl>
+        {record.longitude !== null && record.latitude !== null && (
+          <div className="detail-actions">
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() =>
+                onFocusCoordinate(record.longitude!, record.latitude!, record.name, 2.05)
+              }
+            >
+              拉近定位港口
+            </button>
+          </div>
+        )}
         <a
           className="provenance-link"
           href={record.provenance.source_url}
@@ -2475,8 +2507,9 @@ function SelectionInspector({
 
   if (selected.kind === 'earthquake') {
     const { record } = selected
+    const assessment = getEarthquakeAssessment(record.magnitude, record.depth_km)
     return (
-      <div className="inspector-body">
+      <div className="inspector-body detail-card">
         <div className="inspector-title">
           <Activity size={14} aria-hidden="true" />
           <h3>{record.place ?? record.event_id}</h3>
@@ -2484,6 +2517,14 @@ function SelectionInspector({
         <p className="inspector-sub">
           M {record.magnitude?.toFixed(1) ?? '—'} · 震源深度 {record.depth_km.toFixed(1)} km
         </p>
+        <div className="detail-brief-box is-alert">
+          <span className="detail-brief-tag">
+            震情分级解读 · DERIVED · {assessment.magnitudeClass}
+          </span>
+          <p>
+            <strong>{assessment.depthClass}</strong>：{assessment.summary}
+          </p>
+        </div>
         <dl className="fact-list">
           <Fact label="坐标" value={formatCoordinate(record.latitude, record.longitude)} />
           <Fact label="发生时间" value={formatUtc(record.event_time)} />
@@ -2493,6 +2534,30 @@ function SelectionInspector({
           />
           <Fact label="海啸标识" value={record.tsunami ? '已标记（需核验官方通报）' : '否'} />
         </dl>
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() =>
+              onFocusCoordinate(
+                record.longitude,
+                record.latitude,
+                record.place ?? record.event_id,
+                2.05,
+              )
+            }
+          >
+            拉近查看震中
+          </button>
+          <a
+            className="mini-action-btn"
+            href={record.detail_url ?? record.provenance.source_url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            USGS 官方震情 ↗
+          </a>
+        </div>
         <a
           className="provenance-link"
           href={record.detail_url ?? record.provenance.source_url}
@@ -2507,8 +2572,9 @@ function SelectionInspector({
 
   if (selected.kind === 'weather') {
     const { station } = selected
+    const seaAssess = getSeaWeatherAssessment(station.wind_speed_kn, station.wave_height_m)
     return (
-      <div className="inspector-body">
+      <div className="inspector-body detail-card">
         <div className="inspector-title">
           <Wind size={14} aria-hidden="true" />
           <h3>{station.name}</h3>
@@ -2519,6 +2585,12 @@ function SelectionInspector({
         <div className="inspector-badges">
           <span className="content-pill is-model">MODEL DATA</span>
           {weatherMeta && <StateBadge state={weatherMeta.source_state} />}
+        </div>
+        <div className="detail-brief-box is-teal">
+          <span className="detail-brief-tag">
+            海况风级解读 · DERIVED · {seaAssess.beaufort} / {seaAssess.seaState}
+          </span>
+          <p>{seaAssess.summary}</p>
         </div>
         <dl className="fact-list">
           <Fact

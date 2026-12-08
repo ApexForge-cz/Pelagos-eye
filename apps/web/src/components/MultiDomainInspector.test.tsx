@@ -169,8 +169,10 @@ describe('MultiDomainInspector (TEST DATA)', () => {
     expect(screen.getByText('中国天宫空间站 (CSS)')).toBeInTheDocument()
     expect(screen.getByText('MODEL DATA')).toBeInTheDocument()
     expect(screen.getByText(/NORAD #48274/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '定位卫星星下点' }))
-    expect(onFocus).toHaveBeenCalledWith(121.4, 31.2, '中国天宫空间站 (CSS)', 2.35)
+    expect(screen.getByText(/中国载人航天工程办公室/)).toBeInTheDocument()
+    expect(screen.getByText(/天和核心舱与问天/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '全景定位航天器' }))
+    expect(onFocus).toHaveBeenCalledWith(121.4, 31.2, '中国天宫空间站 (CSS)', 3.28)
 
     rerender(
       <MultiDomainInspector

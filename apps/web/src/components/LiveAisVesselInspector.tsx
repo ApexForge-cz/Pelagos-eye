@@ -14,6 +14,19 @@ interface LiveAisVesselInspectorProps {
   onSelect: (position: LiveAisPosition) => void
 }
 
+const NAV_STATUS_ZH: Record<number, string> = {
+  0: '0 · 机动航行中',
+  1: '1 · 锚泊',
+  2: '2 · 失控',
+  3: '3 · 操纵能力受限',
+  4: '4 · 受吃水限制',
+  5: '5 · 系泊靠岸',
+  6: '6 · 搁浅',
+  7: '7 · 捕捞作业',
+  8: '8 · 帆船航行',
+  15: '15 · 未定义',
+}
+
 export function LiveAisVesselInspector({
   state,
   transportConnected,
@@ -36,11 +49,11 @@ export function LiveAisVesselInspector({
   const unavailable = availabilityMessage(state, transportConnected, now)
 
   return (
-    <section className="live-ais-vessels" aria-label="Live AIS vessel observations">
+    <section className="live-ais-vessels" aria-label="实时 AIS 船舶位置观测">
       <div className="live-ais-vessels-heading">
         <div>
-          <p className="panel-kicker">CURRENT OBSERVATIONS</p>
-          <h3>Vessel positions</h3>
+          <p className="panel-kicker">当前实时观测</p>
+          <h3>在航船舶位置</h3>
         </div>
         <span>{visiblePositions.length}</span>
       </div>
@@ -57,23 +70,19 @@ export function LiveAisVesselInspector({
         <div className="live-ais-vessels-empty" data-state="EMPTY">
           <Ship size={15} />
           <div>
-            <strong>No current observations</strong>
-            <p>
-              The covered region returned no usable positions. This does not prove vessel absence.
-            </p>
+            <strong>当前暂无船舶观测</strong>
+            <p>覆盖海域暂未返回可用船位，这并不代表该海域没有船舶活动。</p>
           </div>
         </div>
       ) : (
         <>
           <p className="live-ais-list-note">
-            Showing {listedPositions.length} of {visiblePositions.length} current observations.
+            当前展示 {listedPositions.length} / {visiblePositions.length} 条实时船位观测
           </p>
           {(state.truncated || Object.keys(state.positions).length > LIVE_AIS_MAP_LIMIT) && (
-            <p className="live-ais-truncated">
-              TRUNCATED · The available snapshot or display limit is incomplete.
-            </p>
+            <p className="live-ais-truncated">已截断展示 · 当前快照或渲染数量已达有界上限。</p>
           )}
-          <ul className="live-ais-vessel-list" aria-label="Current AIS observation list">
+          <ul className="live-ais-vessel-list" aria-label="当前实时 AIS 船舶列表">
             {listedPositions.map((position) => (
               <li key={position.mmsi}>
                 <button
@@ -99,9 +108,7 @@ export function LiveAisVesselInspector({
         <VesselObservationDetail position={selected} />
       ) : (
         visiblePositions.length > 0 && (
-          <p className="live-ais-selection-help">
-            Select an observation for its evidence and units.
-          </p>
+          <p className="live-ais-selection-help">点击任意船舶可查看航速、航向、单位与官方溯源。</p>
         )
       )}
     </section>
@@ -111,35 +118,34 @@ export function LiveAisVesselInspector({
 function VesselObservationDetail({ position }: { position: LiveAisPosition }) {
   const sourceLink = position.provenance.source_url.startsWith('https://')
   return (
-    <section className="live-ais-observation" aria-label="Selected live AIS observation">
+    <section className="live-ais-observation" aria-label="已选实时 AIS 船舶观测">
       <div className="live-ais-observation-title">
         <Ship size={16} />
         <div>
-          <p className="panel-kicker">AIS IDENTITY OBSERVATION</p>
+          <p className="panel-kicker">AIS 身份与动态观测</p>
           <h4>MMSI {position.mmsi}</h4>
           <span>{formatUtc(position.observed_at)}</span>
         </div>
       </div>
       <dl className="live-ais-observation-facts">
-        <Fact label="Position" value={formatCoordinate(position.latitude, position.longitude)} />
+        <Fact label="实时坐标" value={formatCoordinate(position.latitude, position.longitude)} />
+        <Fact label="对地航速" value={formatMeasure(position.speed_over_ground_knots, 'kn')} />
+        <Fact label="对地航向" value={formatMeasure(position.course_over_ground_deg, '°')} />
+        <Fact label="船艏真航向" value={formatMeasure(position.true_heading_deg, '°')} />
         <Fact
-          label="Speed over ground"
-          value={formatMeasure(position.speed_over_ground_knots, 'kn')}
+          label="航行状态"
+          value={
+            position.navigational_status_code !== null
+              ? (NAV_STATUS_ZH[position.navigational_status_code] ??
+                `状态码 ${position.navigational_status_code}`)
+              : 'DATA UNAVAILABLE'
+          }
         />
-        <Fact
-          label="Course over ground"
-          value={formatMeasure(position.course_over_ground_deg, '°')}
-        />
-        <Fact label="True heading" value={formatMeasure(position.true_heading_deg, '°')} />
-        <Fact
-          label="Navigation status code"
-          value={position.navigational_status_code?.toString() ?? 'DATA UNAVAILABLE'}
-        />
-        <Fact label="Source state" value={position.provenance.source_state} />
+        <Fact label="来源状态" value={position.provenance.source_state} />
       </dl>
       <div className="live-ais-observation-source">
         <TimerReset size={13} aria-hidden="true" />
-        <span>Ingested {formatUtc(position.provenance.ingested_at)}</span>
+        <span>入库 {formatUtc(position.provenance.ingested_at)}</span>
         {sourceLink ? (
           <a href={position.provenance.source_url} target="_blank" rel="noreferrer">
             {position.provenance.attribution_text}
@@ -149,11 +155,10 @@ function VesselObservationDetail({ position }: { position: LiveAisPosition }) {
         )}
       </div>
       {position.quality_flags.length > 0 && (
-        <p className="live-ais-quality">Quality flags: {position.quality_flags.join(', ')}</p>
+        <p className="live-ais-quality">质量标记：{position.quality_flags.join(', ')}</p>
       )}
       <p className="live-ais-caution">
-        AIS identity and dynamic fields are fallible observations, not proof of intent, safety, or
-        wrongdoing.
+        AIS 身份与动态字段属于可出错的无线电观测值，不作为意图、安全或违规的证明。
       </p>
     </section>
   )
@@ -161,18 +166,18 @@ function VesselObservationDetail({ position }: { position: LiveAisPosition }) {
 
 function availabilityMessage(state: LiveAisClientState, transportConnected: boolean, now: number) {
   if (!transportConnected) {
-    return { label: 'DATA UNAVAILABLE', detail: 'The product WebSocket is disconnected.' }
+    return { label: 'DATA UNAVAILABLE', detail: '实时船舶 WebSocket 连接已断开。' }
   }
   if (state.requiresSnapshot) {
     return {
-      label: 'FRESH SNAPSHOT REQUIRED',
-      detail: 'Positions stay hidden until continuity is restored.',
+      label: '需重新同步快照',
+      detail: '连续性恢复前暂隐藏旧船位，避免误导。',
     }
   }
   if (!state.status || state.status.availability === 'DATA UNAVAILABLE') {
     return {
       label: 'DATA UNAVAILABLE',
-      detail: state.status?.detail ?? 'No usable AIS status is available.',
+      detail: state.status?.detail ?? '当前暂无可用的实时 AIS 状态。',
     }
   }
   if (state.status.coverage.state === 'NO COVERAGE') {
@@ -194,7 +199,7 @@ function availabilityMessage(state: LiveAisClientState, transportConnected: bool
     if (effectiveCacheAge > 300) {
       return {
         label: 'DATA UNAVAILABLE',
-        detail: 'The last verified AIS cache is older than the five-minute display window.',
+        detail: '最近一次校验的 AIS 缓存已超过 5 分钟展示有效期。',
       }
     }
   }
@@ -213,7 +218,7 @@ function Fact({ label, value }: { label: string; value: string }) {
 function formatUtc(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'DATA UNAVAILABLE'
-  return `${new Intl.DateTimeFormat('en-GB', {
+  return `${new Intl.DateTimeFormat('zh-CN', {
     dateStyle: 'medium',
     timeStyle: 'medium',
     timeZone: 'UTC',

@@ -31,6 +31,49 @@ import { AreaTrendChart } from './HudCharts'
 import { SourceCard } from './SourceCard'
 import { StateBadge } from './StateBadge'
 
+const SEVERITY_ZH: Record<string, string> = {
+  elevated: '较高关注',
+  advisory: '提示复核',
+  info: '一般信息',
+}
+
+const REVIEW_STATUS_ZH: Record<string, string> = {
+  open: '待复核',
+  acknowledged: '已确认',
+  dismissed: '已归档',
+}
+
+const GROUNDING_ZH: Record<string, string> = {
+  grounded: '证据充分',
+  partial_coverage: '部分覆盖',
+  refused_no_coverage: '覆盖不足已拒答',
+}
+
+const CONFIDENCE_ZH: Record<string, string> = {
+  high: '高',
+  medium: '中',
+  low: '低',
+}
+
+const EVIDENCE_KEY_ZH: Record<string, string> = {
+  geodesic_distance_km: '球面距离 (km)',
+  magnitude: '震级',
+  depth_km: '震源深度 (km)',
+  speed_knots: '航速 (kt)',
+  course_delta_deg: '航向变化 (°)',
+  gap_minutes: '信号间隔 (分)',
+  wave_height_m: '有效波高 (m)',
+  port_name: '邻近港口',
+  mmsi: 'MMSI',
+}
+
+const RUN_STATUS_ZH: Record<string, string> = {
+  succeeded: '成功',
+  failed: '失败',
+  running: '运行中',
+  partial: '部分成功',
+}
+
 export function HistoryAnalyticsDrawer({
   summary,
   tracks,
@@ -213,7 +256,7 @@ export function HistoryAnalyticsDrawer({
         </div>
 
         <div className="drawer-card">
-          <h3>时空对比模式（Compare Mode · DERIVED）</h3>
+          <h3>时段对比模式（DERIVED）</h3>
           {summary.buckets.length >= 2 ? (
             <>
               <div className="compare-controls">
@@ -426,7 +469,7 @@ export function RiskCenterDrawer({
                   <div className="risk-item-head">
                     <div className="risk-badges">
                       <span className={`severity-pill is-${item.severity}`}>
-                        {item.severity.toUpperCase()}
+                        {SEVERITY_ZH[item.severity] ?? item.severity}
                       </span>
                       <span className="content-pill">{item.content_label}</span>
                       <StateBadge state={item.source_state} />
@@ -435,7 +478,7 @@ export function RiskCenterDrawer({
                       </span>
                     </div>
                     <span className={`review-pill is-${item.review_status}`}>
-                      {item.review_status}
+                      {REVIEW_STATUS_ZH[item.review_status] ?? item.review_status}
                     </span>
                   </div>
                   <h4>{item.title}</h4>
@@ -445,7 +488,7 @@ export function RiskCenterDrawer({
                       .slice(0, 5)
                       .map(([k, v]) => (
                         <span key={k}>
-                          {k}: <strong>{String(v)}</strong>
+                          {EVIDENCE_KEY_ZH[k] ?? k}：<strong>{String(v)}</strong>
                         </span>
                       ))}
                   </div>
@@ -488,7 +531,7 @@ export function RiskCenterDrawer({
         </div>
 
         <div className="drawer-card">
-          <h3>PostGIS 地理围栏管理（WGS 84 Geography）</h3>
+          <h3>PostGIS 地理围栏管理（WGS 84 球面坐标）</h3>
           <form className="geofence-form" onSubmit={(e) => void submitGeofence(e)}>
             <label>
               <span>围栏名称</span>
@@ -585,7 +628,7 @@ export function IntelligenceDrawer({
       <div className="drawer-header">
         <div>
           <h2>
-            <BrainCircuit size={16} /> 证据驱动海事态势简报（Phase 8 · 零幻觉确定性汇编）
+            <BrainCircuit size={16} /> 证据驱动海事态势简报（零幻觉确定性汇编）
           </h2>
           <p className="drawer-note">
             每条结论必须绑定可核验记录 ID 与时间戳；超出覆盖范围时明确拒答或标注 NO COVERAGE。
@@ -603,10 +646,10 @@ export function IntelligenceDrawer({
             {(presets.length > 0
               ? presets
               : [
-                  { preset_id: 'us-gulf-ais', name: 'U.S. Gulf (Historical AIS)' },
-                  { preset_id: 'gulf-of-finland', name: 'Gulf of Finland (Live AIS Pilot)' },
-                  { preset_id: 'east-asia', name: 'East Asia & Western Pacific' },
-                  { preset_id: 'global', name: 'Global Maritime Overview' },
+                  { preset_id: 'us-gulf-ais', name: '美国墨西哥湾（历史 AIS）' },
+                  { preset_id: 'gulf-of-finland', name: '芬兰湾（实时 AIS 试点）' },
+                  { preset_id: 'east-asia', name: '东亚与西太平洋' },
+                  { preset_id: 'global', name: '全球海事总览' },
                 ]
             ).map((preset) => (
               <option key={preset.preset_id} value={preset.preset_id}>
@@ -646,7 +689,7 @@ export function IntelligenceDrawer({
             <div className="intel-head">
               <strong>{brief.region_label}</strong>
               <span className={`grounding-pill is-${brief.grounding_status}`}>
-                {brief.grounding_status}
+                {GROUNDING_ZH[brief.grounding_status] ?? brief.grounding_status}
               </span>
               <span className="content-pill">{brief.content_label}</span>
               <small>{brief.algorithm_version}</small>
@@ -659,7 +702,7 @@ export function IntelligenceDrawer({
                   <div className="finding-meta">
                     <span className="content-pill">{finding.content_label}</span>
                     <StateBadge state={finding.source_state} />
-                    <span>置信度：{finding.confidence}</span>
+                    <span>置信度：{CONFIDENCE_ZH[finding.confidence] ?? finding.confidence}</span>
                   </div>
                   <p>{finding.statement}</p>
                   {finding.evidence_refs.length > 0 && (
@@ -687,7 +730,7 @@ export function IntelligenceDrawer({
           </div>
 
           <div className="drawer-card">
-            <h3>Source Lens · 数据源覆盖矩阵</h3>
+            <h3>数据源覆盖透视矩阵</h3>
             <div className="coverage-matrix">
               {brief.coverage_matrix.map((entry) => (
                 <div key={entry.source_slug} className="coverage-row">
@@ -697,7 +740,9 @@ export function IntelligenceDrawer({
                   </div>
                   <div className="coverage-tags">
                     <StateBadge state={entry.source_state} />
-                    <span className="content-pill">{entry.coverage_status}</span>
+                    <span className="content-pill">
+                      {entry.coverage_status === 'COVERED' ? '已覆盖' : entry.coverage_status}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -725,7 +770,7 @@ export function DataProvenanceDrawer({
       <div className="drawer-header">
         <div>
           <h2>
-            <Database size={16} /> 数据源溯源、B3 采集诊断与系统健康
+            <Database size={16} /> 数据源溯源、采集批次诊断与系统健康
           </h2>
           <p className="drawer-note">
             覆盖 PostGIS/Redis 实时连通性、官方来源新鲜度策略及有界采集任务诊断记录。
@@ -769,7 +814,7 @@ export function DataProvenanceDrawer({
         </div>
 
         <div className="drawer-card">
-          <h3>B3 采集运行诊断记录（共匹配 {runs?.total_matching ?? 0} 次）</h3>
+          <h3>采集批次运行诊断记录（共匹配 {runs?.total_matching ?? 0} 次）</h3>
           {runs && runs.runs.length > 0 ? (
             <div className="runs-table-wrap">
               <table className="runs-table">
@@ -789,7 +834,7 @@ export function DataProvenanceDrawer({
                   {runs.runs.map((run) => (
                     <tr key={run.run_id}>
                       <td>{run.source_slug}</td>
-                      <td>{run.status}</td>
+                      <td>{RUN_STATUS_ZH[run.status] ?? run.status}</td>
                       <td>
                         <StateBadge state={run.source_state} />
                       </td>

@@ -161,7 +161,7 @@ describe('App', () => {
     render(<App />)
 
     expect(screen.getByText('OceanScope')).toBeInTheDocument()
-    expect(screen.getByText('REAL DATA')).toBeInTheDocument()
+    expect(screen.getByText('真实官源')).toBeInTheDocument()
     const portButton = await screen.findByRole('button', { name: /TEST DATA Port/ })
     fireEvent.click(portButton)
     expect(await screen.findByText('TSTST · TS')).toBeInTheDocument()
@@ -264,7 +264,7 @@ describe('App', () => {
       options!.onEvent(statusEvent)
     })
 
-    expect(await screen.findByText('AVAILABLE')).toBeInTheDocument()
+    expect(await screen.findByText('服务可用')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '3D' }))
     expect(await screen.findByLabelText('OceanScope 交互式三维地球')).toBeInTheDocument()
     const vessel = screen.getByRole('button', { name: /MMSI 230000001/ })
@@ -275,10 +275,10 @@ describe('App', () => {
     )
     expect(screen.getByRole('button', { name: '2D' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('heading', { name: 'MMSI 230000001' })).toBeInTheDocument()
-    expect(screen.getByText(/AIS identity and dynamic fields are fallible/)).toBeInTheDocument()
+    expect(screen.getByText(/可出错的无线电观测值/)).toBeInTheDocument()
 
     act(() => options!.onConnectionChange(false))
-    expect(screen.queryByText('AVAILABLE')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务可用')).not.toBeInTheDocument()
     expect(screen.getAllByText('DATA UNAVAILABLE').length).toBeGreaterThan(0)
   })
 })

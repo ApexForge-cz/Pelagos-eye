@@ -53,7 +53,7 @@ describe('MultiDomainInspector (TEST DATA)', () => {
       />,
     )
 
-    expect(screen.getByText(/ISOLATED AVIATION LAYER/)).toBeInTheDocument()
+    expect(screen.getByText(/独立航空图层/)).toBeInTheDocument()
     expect(screen.getByText(/UAE5V/)).toBeInTheDocument()
     expect(screen.getByText('JFK')).toBeInTheDocument()
     expect(screen.getByText('DXB')).toBeInTheDocument()
@@ -97,7 +97,7 @@ describe('MultiDomainInspector (TEST DATA)', () => {
     )
 
     expect(screen.getByText(/BERTRAND-27/)).toBeInTheDocument()
-    expect(screen.getByText('ORANGE')).toBeInTheDocument()
+    expect(screen.getByText('橙色预警')).toBeInTheDocument()
 
     rerender(
       <MultiDomainInspector
@@ -130,7 +130,7 @@ describe('MultiDomainInspector (TEST DATA)', () => {
       />,
     )
 
-    expect(screen.getByText(/REFERENCE MARITIME CORRIDOR/)).toBeInTheDocument()
+    expect(screen.getByText(/全球参考海运走廊/)).toBeInTheDocument()
     expect(screen.getByText('MODEL DATA')).toBeInTheDocument()
     expect(screen.getByText(/8,250/)).toBeInTheDocument()
   })

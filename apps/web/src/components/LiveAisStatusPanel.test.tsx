@@ -47,29 +47,29 @@ describe('LiveAisStatusPanel', () => {
     render(<LiveAisStatusPanel status={null} />)
 
     expect(screen.getAllByText('DATA UNAVAILABLE')).toHaveLength(3)
-    expect(screen.getByText('DISCONNECTED')).toBeInTheDocument()
-    expect(screen.getByText(/WebSocket is disconnected/)).toBeInTheDocument()
+    expect(screen.getByText('已断开')).toBeInTheDocument()
+    expect(screen.getByText(/WebSocket 连接已断开/)).toBeInTheDocument()
   })
 
   it('renders connected status and continuity gaps without raw payloads', () => {
     render(<LiveAisStatusPanel status={status} gap={gap} transportConnected />)
 
-    expect(screen.getByText('AVAILABLE')).toBeInTheDocument()
-    expect(screen.getByText('CONNECTED')).toBeInTheDocument()
+    expect(screen.getByText('服务可用')).toBeInTheDocument()
+    expect(screen.getByText('已连接')).toBeInTheDocument()
     expect(screen.getByText('LIVE')).toBeInTheDocument()
-    expect(screen.getByText('COVERED')).toBeInTheDocument()
-    expect(screen.getByText('STREAM GAP')).toBeInTheDocument()
-    expect(screen.getByText('provider disconnect')).toBeInTheDocument()
-    expect(screen.getByText('Fresh snapshot required')).toBeInTheDocument()
+    expect(screen.getByText('试点覆盖区')).toBeInTheDocument()
+    expect(screen.getByText('数据流连续性缺口')).toBeInTheDocument()
+    expect(screen.getByText('上游数据流中断')).toBeInTheDocument()
+    expect(screen.getByText('需重新拉取完整快照')).toBeInTheDocument()
     expect(screen.queryByText('test-epoch')).not.toBeInTheDocument()
   })
 
   it('does not present a stale available status after transport disconnects', () => {
     render(<LiveAisStatusPanel status={status} transportConnected={false} />)
 
-    expect(screen.queryByText('AVAILABLE')).not.toBeInTheDocument()
-    expect(screen.queryByText('COVERED')).not.toBeInTheDocument()
-    expect(screen.getByText('DISCONNECTED')).toBeInTheDocument()
+    expect(screen.queryByText('服务可用')).not.toBeInTheDocument()
+    expect(screen.queryByText('试点覆盖区')).not.toBeInTheDocument()
+    expect(screen.getByText('已断开')).toBeInTheDocument()
     expect(screen.getAllByText('DATA UNAVAILABLE')).toHaveLength(3)
   })
 })

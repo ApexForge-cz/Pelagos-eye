@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections.abc import Callable
@@ -7,9 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get, validate_public_http_url
 
 GDACS_EVENTS_URL = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
 GDACS_GEOMETRY_URL = "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry"
@@ -99,15 +99,19 @@ def _default_fetch_json(url: str, params: dict[str, Any] | None = None) -> dict[
         "Accept": "application/json",
     }
     try:
-        with httpx.Client(timeout=12.0, follow_redirects=True) as client:
-            resp = client.get(url, params=params, headers=headers)
-            if resp.status_code == 404:
-                return None
-            if resp.status_code >= 400:
-                raise RuntimeError(f"GDACS upstream HTTP {resp.status_code}")
-            payload = resp.json()
-            return payload if isinstance(payload, dict) else None
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            params=params,
+            headers=headers,
+            timeout_seconds=12.0,
+            max_bytes=8 * 1024 * 1024,
+            allow_404_none=True,
+        )
+        if raw is None:
+            return None
+        payload = json.loads(raw.decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except Exception as exc:
         raise RuntimeError(f"GDACS upstream error: {exc}") from exc
 
 
@@ -229,6 +233,7 @@ class GdacsHazardService:
         self._fetch_json = fetch_json or _default_fetch_json
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._snapshot: GdacsHazardSnapshot | None = None
 
     def get_active_hazards(self, *, force_refresh: bool = False) -> GdacsHazardSnapshot:
@@ -243,16 +248,19 @@ class GdacsHazardService:
             return self._as_cached(cached, now)
 
         try:
-            fresh = self._fetch_fresh(now)
+            fresh = self._singleflight.do("gdacs", lambda: self._fetch_fresh(self._now()))
         except Exception as exc:
-            if cached is not None and (now - cached.retrieved_at) <= GDACS_STALE_TTL:
-                return self._as_cached(cached, now)
+            with self._lock:
+                latest_cached = self._snapshot or cached
+            if latest_cached is not None and (now - latest_cached.retrieved_at) <= GDACS_STALE_TTL:
+                return self._as_cached(latest_cached, now)
             raise SourceDataUnavailableError(
                 "GDACS official multi-hazard feed is currently unavailable (DATA UNAVAILABLE)."
             ) from exc
 
         with self._lock:
-            self._snapshot = fresh
+            if self._snapshot is None or fresh.retrieved_at >= self._snapshot.retrieved_at:
+                self._snapshot = fresh
         return fresh
 
     def _as_cached(self, cached: GdacsHazardSnapshot, now: datetime) -> GdacsHazardSnapshot:
@@ -360,7 +368,7 @@ class GdacsHazardService:
                     severity_text=_clean_str(severity.get("severitytext")),
                     description=_clean_str(props.get("description"))
                     or _clean_str(props.get("htmldescription")),
-                    report_url=_clean_str(url_dict.get("report")),
+                    report_url=validate_public_http_url(_clean_str(url_dict.get("report"))),
                     track_points=track_points,
                     impact_polygon=impact_polygon,
                 )

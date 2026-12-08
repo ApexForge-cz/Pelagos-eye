@@ -415,6 +415,63 @@ class SqlAlchemyPortRepository:
             cache_age_seconds=provenance_row.latest_cache_age,
         )
 
+    def resolve_public_un_locodes(
+        self, codes: Sequence[str] | set[str]
+    ) -> dict[str, tuple[str, str, float, float]]:
+        """Resolve UN/LOCODEs strictly from the latest usable ALLOWED public port dataset."""
+        cleaned = sorted({code.strip().upper() for code in codes if code and code.strip()})
+        if not cleaned:
+            return {}
+        latest_usable_run_id = (
+            select(IngestionRun.id)
+            .where(
+                IngestionRun.data_source_id == DataSource.id,
+                IngestionRun.status.in_(
+                    (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+                ),
+                IngestionRun.source_version_id.is_not(None),
+            )
+            .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+            .limit(1)
+            .correlate(DataSource)
+            .scalar_subquery()
+        )
+        statement = (
+            select(
+                PortSourceRecord.un_locode,
+                PortSourceRecord.name,
+                PortSourceRecord.country_code,
+                PortSourceRecord.latitude,
+                PortSourceRecord.longitude,
+            )
+            .join(IngestionRun, IngestionRun.id == PortSourceRecord.ingestion_run_id)
+            .join(SourceVersion, SourceVersion.id == PortSourceRecord.source_version_id)
+            .join(DataSource, DataSource.id == SourceVersion.data_source_id)
+            .where(
+                DataSource.redistribution_status == RedistributionStatus.ALLOWED.value,
+                IngestionRun.id == latest_usable_run_id,
+                PortSourceRecord.un_locode.in_(cleaned),
+                PortSourceRecord.latitude.is_not(None),
+                PortSourceRecord.longitude.is_not(None),
+            )
+            .order_by(
+                PortSourceRecord.un_locode,
+                PortSourceRecord.name,
+                PortSourceRecord.source_record_id,
+            )
+        )
+        resolved: dict[str, tuple[str, str, float, float]] = {}
+        for row in self._session.execute(statement):
+            code = str(row.un_locode or "").strip().upper()
+            if code and code not in resolved:
+                resolved[code] = (
+                    str(row.name),
+                    str(row.country_code),
+                    float(row.latitude),
+                    float(row.longitude),
+                )
+        return resolved
+
 
 def _location(record: NormalizedPortSourceRecord) -> WKTElement | None:
     if record.longitude is None or record.latitude is None:

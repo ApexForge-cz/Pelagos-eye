@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-
-import httpx
+from urllib.parse import quote
 
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
+
+_STATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 
 NOAA_NDBC_LATEST_OBS_URL = "https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt"
 
@@ -72,12 +75,15 @@ def _default_fetch_text(url: str) -> str:
         "Accept": "text/plain",
     }
     try:
-        with httpx.Client(timeout=14.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"NOAA NDBC HTTP {resp.status_code}")
-            return resp.text
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=14.0,
+            max_bytes=4 * 1024 * 1024,
+        )
+        assert raw is not None
+        return raw.decode("utf-8", errors="replace")
+    except Exception as exc:
         raise RuntimeError(f"NOAA NDBC request failed: {exc}") from exc
 
 
@@ -127,6 +133,8 @@ def _parse_ndbc_table(raw_text: str, now: datetime) -> NdbcBuoysSnapshot:
         if len(cols) < 19:
             continue
         station_id = cols[0]
+        if not _STATION_ID_RE.match(station_id):
+            continue
         lat = _parse_optional_float(cols[1])
         lon = _parse_optional_float(cols[2])
         if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
@@ -172,7 +180,10 @@ def _parse_ndbc_table(raw_text: str, now: datetime) -> NdbcBuoysSnapshot:
                 pressure_hpa=round(pres, 1) if pres is not None else None,
                 air_temp_c=round(atmp, 1) if atmp is not None else None,
                 water_temp_c=round(wtmp, 1) if wtmp is not None else None,
-                station_url=f"https://www.ndbc.noaa.gov/station_page.php?station={station_id}",
+                station_url=(
+                    "https://www.ndbc.noaa.gov/station_page.php?station="
+                    f"{quote(station_id, safe='')}"
+                ),
             )
         )
 
@@ -219,6 +230,7 @@ class NoaaNdbcBuoyService:
     def __init__(self, fetcher: TextFetcher | None = None) -> None:
         self._fetcher = fetcher or _default_fetch_text
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._cached: NdbcBuoysSnapshot | None = None
         self._cached_at: datetime | None = None
 
@@ -235,8 +247,12 @@ class NoaaNdbcBuoyService:
                 return self._with_cache_state(self._cached, now, "LIVE", age)
 
         try:
-            raw_text = self._fetcher(NOAA_NDBC_LATEST_OBS_URL)
-            fresh = _parse_ndbc_table(raw_text, now)
+            fresh = self._singleflight.do(
+                "buoys",
+                lambda: _parse_ndbc_table(
+                    self._fetcher(NOAA_NDBC_LATEST_OBS_URL), datetime.now(UTC)
+                ),
+            )
         except Exception as exc:
             with self._lock:
                 if (
@@ -251,8 +267,9 @@ class NoaaNdbcBuoyService:
             ) from exc
 
         with self._lock:
-            self._cached = fresh
-            self._cached_at = now
+            if self._cached_at is None or fresh.retrieved_at >= self._cached_at:
+                self._cached = fresh
+                self._cached_at = fresh.retrieved_at
         return fresh
 
     @staticmethod

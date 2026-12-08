@@ -134,6 +134,9 @@ namespace OceanScopeLauncherApp
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) return false;
+                    // Drain both streams asynchronously to avoid pipe-buffer deadlocks.
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
                     if (!p.WaitForExit(3000))
                     {
                         try { p.Kill(); } catch { }
@@ -200,7 +203,7 @@ namespace OceanScopeLauncherApp
             BuildUi();
 
             _pollTimer = new System.Windows.Forms.Timer();
-            _pollTimer.Interval = 5000;
+            _pollTimer.Interval = 15000;
             _pollTimer.Tick += delegate { RefreshStatusAsync(); };
             Shown += delegate
             {
@@ -288,7 +291,7 @@ namespace OceanScopeLauncherApp
             Controls.Add(statusCard);
 
             Label lblStTitle = new Label();
-            lblStTitle.Text = "系统与官方数据源实时健康巡检（每 5 秒自动刷新）";
+            lblStTitle.Text = "系统与官方数据源实时健康巡检（每 15 秒自动刷新）";
             lblStTitle.Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold);
             lblStTitle.ForeColor = _muted;
             lblStTitle.Location = new Point(14, 10);
@@ -495,7 +498,7 @@ namespace OceanScopeLauncherApp
         private void RunAction(string action)
         {
             if (string.IsNullOrEmpty(_repoRoot)) return;
-            string scriptPath = Path.Combine(_repoRoot, "scripts", "launcher", "run-oneclick.ps1");
+            string scriptPath = Path.Combine(_repoRoot, "scripts", "launcher", "run-oneclick.ps1").Replace("\"", "");
             string args = string.Format("-NoProfile -ExecutionPolicy Bypass -File \"{0}\" -Action {1}", scriptPath, action);
             try
             {
@@ -557,7 +560,7 @@ namespace OceanScopeLauncherApp
                     Program.FetchHttpBody("http://127.0.0.1:5173/", 1200, out uiOk);
 
                     bool wxOk;
-                    Program.FetchHttpBody("http://127.0.0.1:8010/ocean/weather-field", 2000, out wxOk);
+                    Program.FetchHttpBody("http://127.0.0.1:8010/health/ready", 1500, out wxOk);
 
                     int healthyCount = (dockerUp ? 1 : 0) + (apiOk ? 1 : 0) + (uiOk ? 1 : 0) +
                                        ((dbOk && redisOk) ? 1 : 0) + (usableSources > 0 ? 1 : 0) + (wxOk ? 1 : 0);

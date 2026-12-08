@@ -30,6 +30,9 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="AISSTREAM_API_KEY",
     )
+    operator_token: SecretStr | None = None
+    rate_limit_enabled: bool = True
+    rate_limit_per_minute: int = Field(default=180, ge=10, le=10000)
 
     @field_validator("public_base_url")
     @classmethod
@@ -38,9 +41,9 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("pelyr_api_key", mode="before")
+    @field_validator("pelyr_api_key", "operator_token", mode="before")
     @classmethod
-    def reject_blank_pelyr_key(cls, value: object) -> object:
+    def reject_blank_secret(cls, value: object) -> object:
         if value is None:
             return None
         raw_value = value.get_secret_value() if isinstance(value, SecretStr) else str(value)

@@ -1,13 +1,14 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
 from oceanscope_api.aviation.service import (
     AviationFlightService,
     get_aviation_flight_service,
 )
+from oceanscope_api.core.auth import can_force_refresh
 
 router = APIRouter(prefix="/aviation", tags=["aviation"])
 
@@ -77,11 +78,13 @@ def get_aviation_dependency() -> AviationFlightService:
 
 @router.get("/flights", response_model=LiveFlightsResponse)
 def get_live_flights(
+    request: Request,
     service: Annotated[AviationFlightService, Depends(get_aviation_dependency)],
     refresh: bool = False,
 ) -> LiveFlightsResponse:
     """Return bounded real live ADS-B aircraft positions and verified callsign routes."""
-    snapshot = service.get_live_flights(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="aviation:flights")
+    snapshot = service.get_live_flights(force_refresh=force_refresh)
     return LiveFlightsResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,

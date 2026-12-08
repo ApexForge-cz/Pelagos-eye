@@ -13,6 +13,7 @@ export default defineConfig({
       '/data': apiTarget,
       '/earthquakes': apiTarget,
       '/hazards': apiTarget,
+      '/health': apiTarget,
       '/history': apiTarget,
       '/intelligence': apiTarget,
       '/ocean': apiTarget,

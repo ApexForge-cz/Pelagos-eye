@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections.abc import Callable
@@ -8,9 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
 
 FINTRAFFIC_LOCATIONS_URL = "https://meri.digitraffic.fi/api/ais/v1/locations"
 FINTRAFFIC_VESSELS_URL = "https://meri.digitraffic.fi/api/ais/v1/vessels"
@@ -145,12 +145,15 @@ def _default_fetch_json(url: str) -> Any:
         "Accept-Encoding": "gzip",
     }
     try:
-        with httpx.Client(timeout=14.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Fintraffic HTTP {resp.status_code} for {url}")
-            return resp.json()
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=14.0,
+            max_bytes=16 * 1024 * 1024,
+        )
+        assert raw is not None
+        return json.loads(raw.decode("utf-8"))
+    except Exception as exc:
         raise RuntimeError(f"Fintraffic request failed for {url}: {exc}") from exc
 
 
@@ -197,6 +200,7 @@ class FintrafficAisService:
         self._fetch_json = fetch_json or _default_fetch_json
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._snapshot: FintrafficSnapshot | None = None
         self._meta_cache: tuple[datetime, dict[str, dict[str, Any]]] | None = None
         self._port_calls_cache: (
@@ -216,16 +220,22 @@ class FintrafficAisService:
             return self._slice_snapshot(cached, now, bounded_limit, as_cached=True)
 
         try:
-            fresh = self._fetch_fresh(now)
+            fresh = self._singleflight.do("fintraffic", lambda: self._fetch_fresh(self._now()))
         except Exception as exc:
-            if cached is not None and (now - cached.retrieved_at) <= LOCATIONS_STALE_TTL:
-                return self._slice_snapshot(cached, now, bounded_limit, as_cached=True)
+            with self._lock:
+                latest_cached = self._snapshot or cached
+            if (
+                latest_cached is not None
+                and (now - latest_cached.retrieved_at) <= LOCATIONS_STALE_TTL
+            ):
+                return self._slice_snapshot(latest_cached, now, bounded_limit, as_cached=True)
             raise SourceDataUnavailableError(
                 "Fintraffic official live AIS feed is currently unavailable (DATA UNAVAILABLE)."
             ) from exc
 
         with self._lock:
-            self._snapshot = fresh
+            if self._snapshot is None or fresh.retrieved_at >= self._snapshot.retrieved_at:
+                self._snapshot = fresh
         return self._slice_snapshot(fresh, now, bounded_limit, as_cached=False)
 
     def _slice_snapshot(

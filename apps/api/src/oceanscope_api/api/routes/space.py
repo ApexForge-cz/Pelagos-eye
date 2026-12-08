@@ -1,9 +1,10 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict
 
+from oceanscope_api.core.auth import can_force_refresh
 from oceanscope_api.space.aurora import NoaaAuroraService, get_aurora_service
 from oceanscope_api.space.celestrak import (
     CelesTrakSatelliteService,
@@ -62,11 +63,13 @@ def get_satellite_dependency() -> CelesTrakSatelliteService:
 
 @router.get("/satellites", response_model=SatellitesSnapshotResponse)
 def get_live_satellites(
+    request: Request,
     service: Annotated[CelesTrakSatelliteService, Depends(get_satellite_dependency)],
     refresh: bool = False,
 ) -> SatellitesSnapshotResponse:
     """Return real-time propagated positions and 3D orbital tracks for active satellites."""
-    snapshot = service.get_satellites(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="space:satellites")
+    snapshot = service.get_satellites(force_refresh=force_refresh)
     return SatellitesSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -118,11 +121,13 @@ def get_aurora_dependency() -> NoaaAuroraService:
 
 @router.get("/aurora", response_model=AuroraSnapshotResponse)
 def get_live_aurora(
+    request: Request,
     service: Annotated[NoaaAuroraService, Depends(get_aurora_dependency)],
     refresh: bool = False,
 ) -> AuroraSnapshotResponse:
     """Return real-time NOAA SWPC OVATION polar aurora oval and planetary Kp index."""
-    snapshot = service.get_aurora(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="space:aurora")
+    snapshot = service.get_aurora(force_refresh=force_refresh)
     return AuroraSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,

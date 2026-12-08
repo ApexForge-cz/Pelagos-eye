@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from oceanscope_api.core.auth import OperatorPrincipal, require_operator_access
 from oceanscope_api.db.session import get_session
 from oceanscope_api.risk.engine import (
     RISK_RULE_REGISTRY,
@@ -172,15 +173,17 @@ def list_risk_indicators(
 def update_indicator_review(
     indicator_id: str,
     payload: UpdateReviewRequest,
+    principal: Annotated[OperatorPrincipal, Depends(require_operator_access)],
     service: Annotated[RiskEngineService, Depends(get_risk_engine_service)],
 ) -> ReviewStateResponse:
     """Record a human review decision (open, acknowledged, or dismissed) for an indicator."""
+    effective_reviewer = principal.identity if principal.authenticated else payload.reviewed_by
     saved = service.update_review(
         indicator_id=indicator_id,
         rule_id=payload.rule_id,
         review_status=payload.review_status,
         review_note=payload.review_note,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=effective_reviewer,
     )
     return ReviewStateResponse.model_validate(saved)
 
@@ -195,7 +198,12 @@ def list_geofences(
     )
 
 
-@router.post("/geofences", response_model=GeofenceResponse, status_code=201)
+@router.post(
+    "/geofences",
+    response_model=GeofenceResponse,
+    status_code=201,
+    dependencies=[Depends(require_operator_access)],
+)
 def create_geofence(
     payload: CreateGeofenceRequest,
     service: Annotated[RiskEngineService, Depends(get_risk_engine_service)],
@@ -214,7 +222,11 @@ def create_geofence(
     return GeofenceResponse.model_validate(created)
 
 
-@router.delete("/geofences/{geofence_id}", status_code=204)
+@router.delete(
+    "/geofences/{geofence_id}",
+    status_code=204,
+    dependencies=[Depends(require_operator_access)],
+)
 def delete_geofence(
     geofence_id: UUID,
     service: Annotated[RiskEngineService, Depends(get_risk_engine_service)],

@@ -41,6 +41,8 @@ WPI_REQUIRED_COLUMNS = {
     "longitude",
     "unloCode",
 }
+MAX_UNLOCODE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_UNLOCODE_ROWS = 250_000
 
 
 class UnLocodeParser:
@@ -52,6 +54,7 @@ class UnLocodeParser:
         received = 0
         rejected = 0
         skipped = 0
+        total_uncompressed = 0
 
         try:
             with ZipFile(io.BytesIO(dataset.content)) as archive:
@@ -66,14 +69,30 @@ class UnLocodeParser:
                 if not entries:
                     raise PortSchemaError("UN/LOCODE archive has no publication CSV parts")
                 for entry in entries:
-                    with archive.open(entry) as binary_stream:
-                        text_stream = io.TextIOWrapper(
-                            binary_stream, encoding="utf-8-sig", newline=""
+                    if entry.file_size > MAX_UNLOCODE_UNCOMPRESSED_BYTES:
+                        raise PortSchemaError(
+                            "UN/LOCODE archive entry exceeds maximum uncompressed size limit"
                         )
+                    total_uncompressed += entry.file_size
+                    if total_uncompressed > MAX_UNLOCODE_UNCOMPRESSED_BYTES:
+                        raise PortSchemaError(
+                            "UN/LOCODE archive exceeds maximum uncompressed size limit"
+                        )
+                    with archive.open(entry) as binary_stream:
+                        raw_part = binary_stream.read(MAX_UNLOCODE_UNCOMPRESSED_BYTES + 1)
+                        if len(raw_part) > MAX_UNLOCODE_UNCOMPRESSED_BYTES:
+                            raise PortSchemaError(
+                                "UN/LOCODE archive entry exceeds maximum uncompressed size limit"
+                            )
+                        text_stream = io.StringIO(raw_part.decode("utf-8-sig"), newline="")
                         for row_number, row in enumerate(csv.reader(text_stream), start=1):
                             if _is_empty_row(row) or _is_unlocode_country_header(row):
                                 continue
                             received += 1
+                            if received > MAX_UNLOCODE_ROWS:
+                                raise PortSchemaError(
+                                    "UN/LOCODE archive exceeds maximum row count limit"
+                                )
                             if len(row) != len(UNLOCODE_COLUMNS):
                                 rejected += 1
                                 issues["provider_revision"] += 1

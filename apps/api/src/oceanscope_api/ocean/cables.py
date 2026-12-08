@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections.abc import Callable
@@ -7,9 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
 
 TELEGEOGRAPHY_CABLES_URL = "https://www.submarinecablemap.com/api/v3/cable/cable-geo.json"
 
@@ -64,15 +64,18 @@ def _default_fetch_json(url: str) -> dict[str, Any]:
         "Accept": "application/json",
     }
     try:
-        with httpx.Client(timeout=18.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"TeleGeography HTTP {resp.status_code}")
-            payload = resp.json()
-            if not isinstance(payload, dict):
-                raise RuntimeError("TeleGeography payload was not a JSON object")
-            return payload
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=18.0,
+            max_bytes=12 * 1024 * 1024,
+        )
+        assert raw is not None
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise RuntimeError("TeleGeography payload was not a JSON object")
+        return payload
+    except Exception as exc:
         raise RuntimeError(f"TeleGeography request failed: {exc}") from exc
 
 
@@ -131,6 +134,7 @@ class SubmarineCableService:
         self._fetch_json = fetch_json or _default_fetch_json
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._snapshot: SubmarineCablesSnapshot | None = None
 
     def get_cables(self, *, force_refresh: bool = False) -> SubmarineCablesSnapshot:
@@ -145,16 +149,19 @@ class SubmarineCableService:
             return self._as_cached(cached, now)
 
         try:
-            fresh = self._fetch_fresh(now)
+            fresh = self._singleflight.do("cables", lambda: self._fetch_fresh(self._now()))
         except Exception as exc:
-            if cached is not None and (now - cached.retrieved_at) <= CABLES_STALE_TTL:
-                return self._as_cached(cached, now)
+            with self._lock:
+                latest_cached = self._snapshot or cached
+            if latest_cached is not None and (now - latest_cached.retrieved_at) <= CABLES_STALE_TTL:
+                return self._as_cached(latest_cached, now)
             raise SourceDataUnavailableError(
                 "TeleGeography submarine cable catalog is currently unavailable (DATA UNAVAILABLE)."
             ) from exc
 
         with self._lock:
-            self._snapshot = fresh
+            if self._snapshot is None or fresh.retrieved_at >= self._snapshot.retrieved_at:
+                self._snapshot = fresh
         return fresh
 
     def _as_cached(self, cached: SubmarineCablesSnapshot, now: datetime) -> SubmarineCablesSnapshot:

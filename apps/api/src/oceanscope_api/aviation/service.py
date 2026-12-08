@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
@@ -9,9 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
 
 ADSB_LOL_POINT_URL = "https://api.adsb.lol/v2/point/{lat:.2f}/{lon:.2f}/{dist}"
 ADSBDB_CALLSIGN_URL = "https://api.adsbdb.com/v0/callsign/{callsign}"
@@ -130,15 +130,18 @@ def _default_fetch_json(url: str) -> dict[str, Any] | None:
         "Accept": "application/json",
     }
     try:
-        with httpx.Client(timeout=9.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code == 404:
-                return None
-            if resp.status_code >= 400:
-                raise RuntimeError(f"upstream HTTP {resp.status_code} for {url}")
-            payload = resp.json()
-            return payload if isinstance(payload, dict) else None
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=9.0,
+            max_bytes=4 * 1024 * 1024,
+            allow_404_none=True,
+        )
+        if raw is None:
+            return None
+        payload = json.loads(raw.decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except Exception as exc:
         raise RuntimeError(f"upstream request failed for {url}: {exc}") from exc
 
 
@@ -240,6 +243,7 @@ class AviationFlightService:
         self._hubs = hubs
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._snapshot: LiveFlightsSnapshot | None = None
         self._route_cache: dict[str, tuple[datetime, FlightRouteRecord | None]] = {}
 
@@ -255,16 +259,21 @@ class AviationFlightService:
             return self._as_cached_snapshot(cached, now)
 
         try:
-            fresh = self._fetch_fresh_snapshot(now)
+            fresh = self._singleflight.do(
+                "flights", lambda: self._fetch_fresh_snapshot(self._now())
+            )
         except Exception as exc:
-            if cached is not None and (now - cached.retrieved_at) <= FLIGHT_STALE_TTL:
-                return self._as_cached_snapshot(cached, now)
+            with self._lock:
+                latest_cached = self._snapshot or cached
+            if latest_cached is not None and (now - latest_cached.retrieved_at) <= FLIGHT_STALE_TTL:
+                return self._as_cached_snapshot(latest_cached, now)
             raise SourceDataUnavailableError(
                 "Live ADS-B aviation feed is currently unavailable (DATA UNAVAILABLE)."
             ) from exc
 
         with self._lock:
-            self._snapshot = fresh
+            if self._snapshot is None or fresh.retrieved_at >= self._snapshot.retrieved_at:
+                self._snapshot = fresh
         return fresh
 
     def _as_cached_snapshot(

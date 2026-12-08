@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -7,9 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
 
 NOAA_AURORA_URL = "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json"
 NOAA_KP_URL = "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json"
@@ -65,12 +65,15 @@ def _default_fetch_json(url: str) -> Any:
         "Accept": "application/json",
     }
     try:
-        with httpx.Client(timeout=14.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"NOAA SWPC HTTP {resp.status_code}")
-            return resp.json()
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=14.0,
+            max_bytes=6 * 1024 * 1024,
+        )
+        assert raw is not None
+        return json.loads(raw.decode("utf-8"))
+    except Exception as exc:
         raise RuntimeError(f"NOAA SWPC request failed: {exc}") from exc
 
 
@@ -191,6 +194,7 @@ class NoaaAuroraService:
     def __init__(self, fetcher: JsonAnyFetcher | None = None) -> None:
         self._fetcher = fetcher or _default_fetch_json
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._cached: AuroraSnapshot | None = None
         self._cached_at: datetime | None = None
 
@@ -206,7 +210,7 @@ class NoaaAuroraService:
                 age = int((now - self._cached_at).total_seconds())
                 return self._with_cache_state(self._cached, now, "LIVE", age)
 
-        try:
+        def _fetch_and_parse() -> AuroraSnapshot:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 fut_aurora = pool.submit(self._fetcher, NOAA_AURORA_URL)
                 fut_kp = pool.submit(self._fetcher, NOAA_KP_URL)
@@ -215,7 +219,10 @@ class NoaaAuroraService:
                     kp_raw = fut_kp.result()
                 except Exception:
                     kp_raw = None
-            fresh = _parse_aurora_payload(aurora_raw, kp_raw, now)
+            return _parse_aurora_payload(aurora_raw, kp_raw, datetime.now(UTC))
+
+        try:
+            fresh = self._singleflight.do("aurora", _fetch_and_parse)
         except Exception as exc:
             with self._lock:
                 if (
@@ -230,8 +237,9 @@ class NoaaAuroraService:
             ) from exc
 
         with self._lock:
-            self._cached = fresh
-            self._cached_at = now
+            if self._cached_at is None or fresh.retrieved_at >= self._cached_at:
+                self._cached = fresh
+                self._cached_at = fresh.retrieved_at
         return fresh
 
     @staticmethod

@@ -343,7 +343,12 @@ export async function refreshEarthquakesFeed(
   try {
     const response = await fetch(`/data/refresh/earthquakes?feed=${feed}`, {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-OceanScope-Request': '1',
+      },
+      body: '{}',
       signal,
     })
     if (!response.ok) return null

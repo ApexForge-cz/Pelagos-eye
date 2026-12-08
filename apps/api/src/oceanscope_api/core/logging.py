@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from typing import Any
 from uuid import uuid4
@@ -6,6 +7,16 @@ from uuid import uuid4
 import structlog
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+_CORRELATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def sanitize_correlation_id(raw_value: str | None) -> str:
+    if raw_value is not None:
+        candidate = raw_value.strip()
+        if _CORRELATION_ID_PATTERN.match(candidate):
+            return candidate
+    return str(uuid4())
 
 
 def configure_logging(level: str, environment: str) -> None:
@@ -42,7 +53,7 @@ class CorrelationIdMiddleware:
             return
 
         request_headers = MutableHeaders(scope=scope)
-        correlation_id = request_headers.get("x-correlation-id") or str(uuid4())
+        correlation_id = sanitize_correlation_id(request_headers.get("x-correlation-id"))
         scope.setdefault("state", {})["correlation_id"] = correlation_id
         started = time.perf_counter()
         status_code = 500

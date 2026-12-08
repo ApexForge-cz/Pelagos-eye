@@ -4,15 +4,24 @@ import {
   AlertTriangle,
   Anchor,
   BrainCircuit,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   CloudDownload,
+  Compass,
   History,
   MapPin,
+  Pause,
+  Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   Ship,
   Wind,
 } from 'lucide-react'
+
+import type { PendingMapFocus } from './AppShell'
+import type { AdminTabId } from './api/ops'
 
 import {
   createGeofence,
@@ -189,8 +198,18 @@ type PlatformView =
   | { kind: 'ready'; status: PlatformStatus }
   | { kind: 'error'; message: string }
 
-export function App() {
+type MissionPresetId = 'all' | 'maritime' | 'hazards' | 'space'
+
+export interface AppProps {
+  onOpenAdmin?: (tab?: AdminTabId) => void
+  initialFocus?: PendingMapFocus | null
+}
+
+export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
   const [activeView, setActiveView] = useState<ActiveView>('overview')
+  const [missionPreset, setMissionPreset] = useState<MissionPresetId>('all')
+  const [tourStepIdx, setTourStepIdx] = useState(0)
+  const [tourStepLabel, setTourStepLabel] = useState('')
   const [minimalMode, setMinimalMode] = useState(false)
   const [trendTab, setTrendTab] = useState<TrendTab>('weather')
   const [rankTab, setRankTab] = useState<RankTab>('viewport')
@@ -1243,94 +1262,227 @@ export function App() {
     return () => window.clearInterval(intervalId)
   }, [autoRefreshEnabled])
 
+  const buildTourStops = useCallback(() => {
+    const { satellitesData: sat, hazardsData: haz, voyagesData: voy } = tourDataRef.current
+    const tiangong = sat?.satellites.find(
+      (s) => s.object_name.includes('TIANHE') || s.category === 'station',
+    )
+    const activeHazard = haz?.events[0]
+    const firstVoyage = voy?.voyages[0]
+    const firstVoyMid = firstVoyage?.waypoints[Math.floor(firstVoyage.waypoints.length / 2)]
+
+    return [
+      {
+        lon: tiangong?.longitude ?? 116.0,
+        lat: tiangong?.latitude ?? 30.0,
+        dist: 3.1,
+        label: tiangong ? `在轨航天器 · ${tiangong.display_name}` : '近地轨道卫星网',
+        desc: tiangong
+          ? `巡航 1/7：飞掠 ${tiangong.display_name}（轨高 ${Math.round(tiangong.altitude_km)} km）`
+          : '巡航 1/7：近地轨道真实在轨卫星与空间站（CelesTrak NORAD）',
+      },
+      {
+        lon: firstVoyMid?.longitude ?? 22.5,
+        lat: firstVoyMid?.latitude ?? 59.5,
+        dist: 2.1,
+        label: '波罗的海实船航次与 AIS',
+        desc: firstVoyage
+          ? `巡航 2/7：波罗的海真实单船航次 · ${firstVoyage.vessel_name}（Fintraffic）`
+          : '巡航 2/7：芬兰湾与波罗的海实时船舶与实船航次',
+      },
+      {
+        lon: activeHazard?.longitude ?? 138.0,
+        lat: activeHazard?.latitude ?? 34.0,
+        dist: 2.35,
+        label: activeHazard ? activeHazard.name : '环太平洋地震与灾情带',
+        desc: activeHazard
+          ? `巡航 3/7：GDACS 活跃预警 · ${activeHazard.name}`
+          : '巡航 3/7：环太平洋 USGS 24h 实时地震与气象监测带',
+      },
+      {
+        lon: 119.0,
+        lat: 25.0,
+        dist: 2.35,
+        label: '东亚空海走廊',
+        desc: '巡航 4/7：东亚国际实测 ADS-B 航班与远东干线航道',
+      },
+      {
+        lon: 38.0,
+        lat: 21.0,
+        dist: 2.4,
+        label: '红海苏伊士海底光缆与航运咽喉',
+        desc: '巡航 5/7：红海与苏伊士运河 · 洲际海底光缆与欧亚主干航道',
+      },
+      {
+        lon: 103.8,
+        lat: 1.3,
+        dist: 2.25,
+        label: '马六甲海峡与新加坡枢纽',
+        desc: '巡航 6/7：马六甲海峡 · 全球港口网络与实时海况监测',
+      },
+      {
+        lon: -90.0,
+        lat: 28.8,
+        dist: 2.25,
+        label: '美国墨西哥湾历史 AIS',
+        desc: '巡航 7/7：美国墨西哥湾 MarineCadastre 历史航迹与风场',
+      },
+    ]
+  }, [])
+
+  const visitTourStep = useCallback(
+    (stepIdx: number) => {
+      const stops = buildTourStops()
+      const normalized = ((stepIdx % stops.length) + stops.length) % stops.length
+      const s = stops[normalized]!
+      setTourStepIdx(normalized)
+      setTourStepLabel(s.label)
+      focusCoordinate(s.lon, s.lat, s.label, s.dist, false)
+      notify(s.desc, 'teal')
+    },
+    [buildTourStops, focusCoordinate, notify],
+  )
+
   // Guided Global Auto-Tour (reads live hotspots via tourDataRef so background refreshes never reset to Stop 1)
   useEffect(() => {
     if (!tourActive) return
-    const buildStops = () => {
-      const { satellitesData: sat, hazardsData: haz, voyagesData: voy } = tourDataRef.current
-      const tiangong = sat?.satellites.find(
-        (s) => s.object_name.includes('TIANHE') || s.category === 'station',
-      )
-      const activeHazard = haz?.events[0]
-      const firstVoyage = voy?.voyages[0]
-      const firstVoyMid = firstVoyage?.waypoints[Math.floor(firstVoyage.waypoints.length / 2)]
-
-      return [
-        {
-          lon: tiangong?.longitude ?? 116.0,
-          lat: tiangong?.latitude ?? 30.0,
-          dist: 3.1,
-          label: tiangong ? `在轨航天器 · ${tiangong.display_name}` : '近地轨道卫星网',
-          desc: tiangong
-            ? `巡航 1/7：飞掠 ${tiangong.display_name}（轨高 ${Math.round(tiangong.altitude_km)} km）`
-            : '巡航 1/7：近地轨道真实在轨卫星与空间站（CelesTrak NORAD）',
-        },
-        {
-          lon: firstVoyMid?.longitude ?? 22.5,
-          lat: firstVoyMid?.latitude ?? 59.5,
-          dist: 2.1,
-          label: '波罗的海实船航次与 AIS',
-          desc: firstVoyage
-            ? `巡航 2/7：波罗的海真实单船航次 · ${firstVoyage.vessel_name}（Fintraffic）`
-            : '巡航 2/7：芬兰湾与波罗的海实时船舶与实船航次',
-        },
-        {
-          lon: activeHazard?.longitude ?? 138.0,
-          lat: activeHazard?.latitude ?? 34.0,
-          dist: 2.35,
-          label: activeHazard ? activeHazard.name : '环太平洋地震与灾情带',
-          desc: activeHazard
-            ? `巡航 3/7：GDACS 活跃预警 · ${activeHazard.name}`
-            : '巡航 3/7：环太平洋 USGS 24h 实时地震与气象监测带',
-        },
-        {
-          lon: 119.0,
-          lat: 25.0,
-          dist: 2.35,
-          label: '东亚空海走廊',
-          desc: '巡航 4/7：东亚国际实测 ADS-B 航班与远东干线航道',
-        },
-        {
-          lon: 38.0,
-          lat: 21.0,
-          dist: 2.4,
-          label: '红海苏伊士海底光缆与航运咽喉',
-          desc: '巡航 5/7：红海与苏伊士运河 · 洲际海底光缆与欧亚主干航道',
-        },
-        {
-          lon: 103.8,
-          lat: 1.3,
-          dist: 2.25,
-          label: '马六甲海峡与新加坡枢纽',
-          desc: '巡航 6/7：马六甲海峡 · 全球港口网络与实时海况监测',
-        },
-        {
-          lon: -90.0,
-          lat: 28.8,
-          dist: 2.25,
-          label: '美国墨西哥湾历史 AIS',
-          desc: '巡航 7/7：美国墨西哥湾 MarineCadastre 历史航迹与风场',
-        },
-      ]
-    }
-
-    let idx = 0
-    const visit = (stepIdx: number) => {
-      const stops = buildStops()
-      const s = stops[stepIdx % stops.length]!
-      focusCoordinate(s.lon, s.lat, s.label, s.dist, false)
-      notify(s.desc, 'teal')
-    }
-
-    visit(idx)
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const stepMs = reducedMotion ? 12000 : 7500
+    let idx = tourStepIdx
+    const kick = window.setTimeout(() => visitTourStep(idx), 0)
     const timerId = window.setInterval(() => {
       if (document.hidden) return
       idx = (idx + 1) % 7
-      visit(idx)
-    }, 7500)
+      visitTourStep(idx)
+    }, stepMs)
 
-    return () => window.clearInterval(timerId)
-  }, [tourActive, focusCoordinate, notify])
+    return () => {
+      window.clearTimeout(kick)
+      window.clearInterval(timerId)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tourActive, visitTourStep])
+
+  // Apply map focus handed off from /admin (e.g. clicking "大屏定位" on a Geofence or Risk Indicator)
+  useEffect(() => {
+    if (!initialFocus) return
+    const timer = window.setTimeout(() => {
+      setActiveView('overview')
+      setTourActive(false)
+      focusCoordinate(initialFocus.longitude, initialFocus.latitude, initialFocus.label, 2.2, false)
+      notify(`已从后台定位至：${initialFocus.label}`, 'teal')
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [initialFocus, focusCoordinate, notify])
+
+  const applyMissionPreset = useCallback(
+    (preset: MissionPresetId) => {
+      setMissionPreset(preset)
+      setActiveView('overview')
+      setTourActive(false)
+      setMeasureMode(false)
+      setMeasureOrigin(null)
+      setHighlightedPass(null)
+      if (preset === 'maritime') {
+        setEarthMode('satellite')
+        setPortsVisible(true)
+        setVesselsVisible(true)
+        setVoyagesVisible(true)
+        setCorridorsVisible(true)
+        setCablesVisible(true)
+        setWeatherVisible(true)
+        setBuoysVisible(true)
+        setEarthquakesVisible(false)
+        setHazardsVisible(false)
+        setEonetVisible(false)
+        setFlightsVisible(false)
+        setSatellitesVisible(false)
+        setAuroraVisible(false)
+        focusCoordinate(23.0, 59.5, '港航调度预设 · 波罗的海与主干航道', 2.2, false)
+        notify('已切换「港航调度」预设：聚焦港口、实船 AIS、单船航次、主干航道与海缆', 'emerald')
+        return
+      }
+      if (preset === 'hazards') {
+        setEarthMode('currents')
+        setEarthquakesVisible(true)
+        setHazardsVisible(true)
+        setEonetVisible(true)
+        setBuoysVisible(true)
+        setWeatherVisible(true)
+        setPortsVisible(true)
+        setVesselsVisible(false)
+        setVoyagesVisible(false)
+        setCorridorsVisible(false)
+        setCablesVisible(false)
+        setFlightsVisible(false)
+        setSatellitesVisible(false)
+        setAuroraVisible(false)
+        const topHazard = hazardsData?.events[0]
+        if (topHazard) {
+          focusCoordinate(
+            topHazard.longitude,
+            topHazard.latitude,
+            `防灾应急 · ${topHazard.name}`,
+            2.35,
+            false,
+          )
+        } else {
+          focusCoordinate(138.0, 34.0, '防灾应急预设 · 环太平洋灾害带', 2.45, false)
+        }
+        notify('已切换「防灾应急」预设：突出地震、台风多灾、EONET、海浪洋流与实测浮标', 'coral')
+        return
+      }
+      if (preset === 'space') {
+        setEarthMode('satellite')
+        setSpatialMode('3d')
+        setSatellitesVisible(true)
+        setAuroraVisible(true)
+        setPortsVisible(false)
+        setEarthquakesVisible(false)
+        setWeatherVisible(false)
+        setVesselsVisible(false)
+        setVoyagesVisible(false)
+        setCorridorsVisible(false)
+        setCablesVisible(false)
+        setHazardsVisible(false)
+        setEonetVisible(false)
+        setBuoysVisible(false)
+        setFlightsVisible(false)
+        const css =
+          satellitesData?.satellites.find((s) => s.object_name.includes('TIANHE')) ??
+          satellitesData?.satellites[0]
+        focusCoordinate(
+          css?.longitude ?? 116.0,
+          css?.latitude ?? 32.0,
+          '空间轨道预设 · 近地卫星与极光',
+          3.35,
+          false,
+        )
+        notify('已切换「空间轨道」预设：聚焦空间站/海洋卫星实时轨道与 NOAA 极光椭圆', 'teal')
+        return
+      }
+      setEarthMode('satellite')
+      setPortsVisible(true)
+      setEarthquakesVisible(true)
+      setWeatherVisible(true)
+      setVesselsVisible(true)
+      setFlightsVisible(true)
+      setHazardsVisible(true)
+      setCorridorsVisible(true)
+      setSatellitesVisible(true)
+      setVoyagesVisible(true)
+      setCablesVisible(true)
+      setAuroraVisible(true)
+      setEonetVisible(true)
+      setBuoysVisible(true)
+      focusCoordinate(105.0, 22.0, '全域态势总览', 2.95, false)
+      notify('已恢复「全域态势」：全空天海地多域官源图层同步显示', 'default')
+    },
+    [focusCoordinate, hazardsData, notify, satellitesData],
+  )
 
   // Bounded spatial viewport snapshot (ports + earthquakes)
   useEffect(() => {
@@ -2104,8 +2256,12 @@ export function App() {
     ],
   )
 
+  const showMissionRibbon = activeView === 'overview' && !minimalMode
+
   return (
-    <div className={`command-center ${minimalMode ? 'is-minimal-hud' : ''}`}>
+    <div
+      className={`command-center ${minimalMode ? 'is-minimal-hud' : ''} ${showMissionRibbon ? 'has-mission-ribbon' : ''}`}
+    >
       {/* TOP COMMAND HEADER */}
       <header className="command-bar">
         <div className="command-left">
@@ -2328,8 +2484,90 @@ export function App() {
             <RefreshCw size={13} className={spatialLoading ? 'spin' : ''} aria-hidden="true" />
             <span>刷新数据</span>
           </button>
+
+          {onOpenAdmin && (
+            <button
+              type="button"
+              className="refresh-button is-admin-entry"
+              aria-label="打开运维管理后台"
+              onClick={() => onOpenAdmin('overview')}
+              title="进入 /admin 后台：数据源同步、定时调度、围栏告警批量审批、缓存与审计日志"
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span>管理后台</span>
+            </button>
+          )}
         </div>
       </header>
+
+      {showMissionRibbon && (
+        <div className="mission-ribbon" role="region" aria-label="态势场景预设与演示导览">
+          <div className="mission-preset-group" role="group" aria-label="态势场景模式切换">
+            <span className="mission-ribbon-label">
+              <Compass size={12} aria-hidden="true" /> 场景预设
+            </span>
+            {(
+              [
+                { id: 'all', label: '全域态势' },
+                { id: 'maritime', label: '港航调度' },
+                { id: 'hazards', label: '防灾应急' },
+                { id: 'space', label: '空间轨道' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`mission-chip ${missionPreset === preset.id ? 'is-active' : ''}`}
+                aria-pressed={missionPreset === preset.id}
+                onClick={() => applyMissionPreset(preset.id)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mission-tour-group" role="group" aria-label="演示导览控制">
+            {tourActive && (
+              <>
+                <span className="mission-tour-status">
+                  巡航 {tourStepIdx + 1}/7 · {tourStepLabel || '准备就绪'}
+                </span>
+                <button
+                  type="button"
+                  className="mission-chip is-icon"
+                  aria-label="上一导览点"
+                  onClick={() => visitTourStep(tourStepIdx - 1)}
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="mission-chip is-icon"
+                  aria-label="下一导览点"
+                  onClick={() => visitTourStep(tourStepIdx + 1)}
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`mission-chip is-tour ${tourActive ? 'is-active' : ''}`}
+              aria-pressed={tourActive}
+              onClick={() => {
+                setTourActive((prev) => {
+                  const next = !prev
+                  if (!next) notify('已暂停全球演示导览', 'default')
+                  return next
+                })
+              }}
+            >
+              {tourActive ? <Pause size={12} /> : <Play size={12} />}
+              <span>{tourActive ? '暂停导览' : '一键演示导览'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MAIN SPATIAL WORKSPACE + HUD OVERLAYS */}
       <main className="workspace-main">
@@ -3387,6 +3625,7 @@ export function App() {
             onCreateGeofence={handleCreateGeofence}
             onDeleteGeofence={handleDeleteGeofence}
             onFocusCoordinate={(lon, lat, label) => focusCoordinate(lon, lat, label, 2.15)}
+            onOpenAdmin={onOpenAdmin}
             onClose={() => setActiveView('overview')}
           />
         )}
@@ -3406,6 +3645,7 @@ export function App() {
             status={platform.kind === 'ready' ? platform.status : null}
             runs={ingestionRuns}
             liveFeeds={liveFeedHealth}
+            onOpenAdmin={onOpenAdmin}
             onClose={() => setActiveView('overview')}
           />
         )}

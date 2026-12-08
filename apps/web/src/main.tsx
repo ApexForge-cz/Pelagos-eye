@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { App } from './App'
+import { AppShell } from './AppShell'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import './styles.css'
 
@@ -14,7 +14,7 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <AppShell />
     </ErrorBoundary>
   </StrictMode>,
 )

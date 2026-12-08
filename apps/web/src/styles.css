@@ -2658,13 +2658,16 @@ p {
   }
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1580px) {
   .command-title-plate {
     display: none;
   }
   .command-bar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
+}
+
+@media (max-width: 1280px) {
   .hud-rail.is-left {
     width: 17.5rem;
   }
@@ -3365,6 +3368,136 @@ p {
   color: #fde68a;
   font-size: 0.73rem;
   line-height: 1.42;
+}
+
+.command-center.has-mission-ribbon {
+  grid-template-rows: 3.5rem 2.2rem minmax(0, 1fr) 4.65rem;
+}
+
+@media (max-width: 1024px) {
+  .command-center.has-mission-ribbon {
+    height: auto;
+    min-height: 100vh;
+    grid-template-rows: auto auto auto auto;
+    overflow: visible;
+  }
+  .mission-ribbon {
+    padding: 0.35rem 0.7rem;
+    flex-wrap: wrap;
+  }
+}
+
+.refresh-button.is-admin-entry {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(146, 64, 14, 0.28);
+  color: #fde68a;
+}
+
+.refresh-button.is-admin-entry:hover {
+  border-color: rgba(251, 191, 36, 0.78);
+  background: rgba(180, 83, 9, 0.42);
+  color: #fef3c7;
+}
+
+.mission-ribbon {
+  z-index: 32;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0 0.85rem;
+  background: linear-gradient(90deg, rgba(13, 20, 33, 0.96) 0%, rgba(16, 24, 38, 0.94) 100%);
+  border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+  overflow-x: auto;
+}
+
+.mission-preset-group,
+.mission-tour-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.mission-ribbon-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-right: 0.15rem;
+}
+
+.mission-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(20, 29, 45, 0.82);
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.mission-chip:hover {
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #f8fafc;
+}
+
+.mission-chip.is-active {
+  border-color: rgba(245, 158, 11, 0.72);
+  background: rgba(180, 83, 9, 0.34);
+  color: #fef3c7;
+}
+
+.mission-chip.is-tour {
+  border-color: rgba(45, 212, 191, 0.4);
+  color: #99f6e4;
+}
+
+.mission-chip.is-tour.is-active {
+  border-color: rgba(16, 185, 129, 0.72);
+  background: rgba(6, 78, 59, 0.55);
+  color: #d1fae5;
+}
+
+.mission-chip.is-icon {
+  padding: 0.18rem 0.38rem;
+}
+
+.mission-tour-status {
+  font-size: 0.72rem;
+  color: #5eead4;
+  padding-right: 0.25rem;
+}
+
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.secondary-button.is-admin-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(146, 64, 14, 0.25);
+  color: #fde68a;
+}
+
+.secondary-button.is-admin-link:hover {
+  border-color: rgba(251, 191, 36, 0.78);
+  background: rgba(180, 83, 9, 0.38);
 }
 
 @media (prefers-reduced-motion: reduce) {

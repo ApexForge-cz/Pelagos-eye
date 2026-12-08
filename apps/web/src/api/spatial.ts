@@ -1,3 +1,4 @@
+import { getOperatorHeaders } from './ops'
 import type { SourceState } from './status'
 
 export interface ViewportBounds {
@@ -343,11 +344,7 @@ export async function refreshEarthquakesFeed(
   try {
     const response = await fetch(`/data/refresh/earthquakes?feed=${feed}`, {
       method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'X-OceanScope-Request': '1',
-      },
+      headers: getOperatorHeaders({ 'Content-Type': 'application/json' }),
       body: '{}',
       signal,
     })

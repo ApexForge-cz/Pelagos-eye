@@ -8,14 +8,16 @@ import type {
   RoutePlanResponse,
   SubmarineCable,
 } from '../api/maritimeLive'
+import { safeExternalUrl } from '../api/safeUrl'
 import type {
   SatelliteOrbitRecord,
   SatellitePassEvent,
   SatellitePassesSnapshotResponse,
 } from '../api/space'
 import type { GlobalWeatherGridData } from '../api/spatial'
+import type { SourceState } from '../api/status'
+import { AVIATION_HUB_NAME_ZH, getAircraftProfile } from './aviationProfiles'
 import {
-  getAircraftProfile,
   getAuroraStormProfile,
   getCorridorProfile,
   getEonetCategoryProfile,
@@ -26,13 +28,15 @@ import {
   getSubmarineCableProfile,
 } from './domainProfiles'
 import { sampleGlobalGridPoint } from './globeFlowField'
-import {
-  ALERT_LEVEL_ZH,
-  HAZARD_TYPE_ZH,
-  HUB_NAME_ZH,
-  NAV_STATUS_TEXT_ZH,
-  SHIP_TYPE_ZH,
-} from './zhLabels'
+import { StateBadge } from './StateBadge'
+import { ALERT_LEVEL_ZH, HAZARD_TYPE_ZH, NAV_STATUS_TEXT_ZH, SHIP_TYPE_ZH } from './zhLabels'
+
+function toSourceState(value: string): SourceState {
+  if (value === 'LIVE' || value === 'CACHED' || value === 'DELAYED' || value === 'OFFLINE') {
+    return value
+  }
+  return 'OFFLINE'
+}
 
 export type MultiDomainSelection =
   | {
@@ -73,6 +77,7 @@ export type MultiDomainSelection =
 
 interface MultiDomainInspectorProps {
   selection: MultiDomainSelection
+  liveGlobalGrid?: GlobalWeatherGridData | null
   onFocusCoordinate: (lon: number, lat: number, label: string, dist?: number) => void
   onSelectPassIndex?: (index: number, pass: SatellitePassEvent) => void
   onClearRoute?: () => void
@@ -82,6 +87,7 @@ interface MultiDomainInspectorProps {
 
 export function MultiDomainInspector({
   selection,
+  liveGlobalGrid = null,
   onFocusCoordinate,
   onSelectPassIndex,
   onClearRoute,
@@ -91,7 +97,7 @@ export function MultiDomainInspector({
   if (selection.kind === 'flight') {
     const { flight } = selection
     const route = flight.route
-    const hubZh = HUB_NAME_ZH[flight.hub_name] ?? flight.hub_name
+    const hubZh = AVIATION_HUB_NAME_ZH[flight.hub_name] ?? flight.hub_name
     const aircraftProfile = getAircraftProfile(
       flight.aircraft_type,
       flight.altitude_ft,
@@ -107,7 +113,7 @@ export function MultiDomainInspector({
               {route?.callsign_iata ? ` (${route.callsign_iata})` : ''}
             </h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
         <div className="detail-brief-box">
@@ -231,17 +237,20 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">GDACS 官方全球灾情 · {typeZh}</span>
             <h3>{hazard.name}</h3>
           </div>
-          <span
-            className={`state-badge ${
-              hazard.alert_level === 'Red'
-                ? 'is-offline'
-                : hazard.alert_level === 'Orange'
-                  ? 'is-delayed'
-                  : 'is-live'
-            }`}
-          >
-            {alertZh}
-          </span>
+          <div className="detail-head-badges">
+            <span
+              className={`severity-pill ${
+                hazard.alert_level === 'Red'
+                  ? 'is-elevated'
+                  : hazard.alert_level === 'Orange'
+                    ? 'is-warning'
+                    : 'is-info'
+              }`}
+            >
+              {alertZh}
+            </span>
+            <StateBadge state={toSourceState(selection.sourceState)} />
+          </div>
         </div>
 
         <div className="detail-brief-box is-alert">
@@ -284,12 +293,12 @@ export function MultiDomainInspector({
           >
             拉近查看灾情中心
           </button>
-          {hazard.report_url && (
+          {safeExternalUrl(hazard.report_url) && (
             <a
               className="mini-action-btn"
-              href={hazard.report_url}
+              href={safeExternalUrl(hazard.report_url)!}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               GDACS 官方报告 ↗
             </a>
@@ -326,7 +335,7 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">芬兰交通部 Fintraffic 官方免密钥实时 AIS</span>
             <h3>{vessel.name ?? `MMSI ${vessel.mmsi}`}</h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
         <div className="detail-brief-box is-emerald">
@@ -477,14 +486,16 @@ export function MultiDomainInspector({
           >
             全景定位航天器
           </button>
-          <a
-            className="mini-action-btn"
-            href={profile.officialUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            官方项目资料 ↗
-          </a>
+          {safeExternalUrl(profile.officialUrl) && (
+            <a
+              className="mini-action-btn"
+              href={safeExternalUrl(profile.officialUrl)!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              官方项目资料 ↗
+            </a>
+          )}
           {onClose && (
             <button type="button" className="mini-action-btn" onClick={onClose}>
               关闭详情
@@ -518,18 +529,18 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">DERIVED · 单船真实挂靠航次</span>
             <h3>{voyage.vessel_name}</h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
-        <div className="flight-route-banner">
-          <div className="flight-airport">
+        <div className="voyage-route-banner">
+          <div className="voyage-stop">
             <strong>{first?.un_locode ?? '起航港'}</strong>
             <span>{first?.name ?? '—'}</span>
           </div>
-          <span className="flight-arrow" aria-hidden="true">
+          <span className="voyage-arrow" aria-hidden="true">
             🚢 ───▶
           </span>
-          <div className="flight-airport is-right">
+          <div className="voyage-stop is-right">
             <strong>{last?.un_locode ?? '下一港'}</strong>
             <span>{last?.name ?? '—'}</span>
           </div>
@@ -608,7 +619,7 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">全球海底光缆基础设施</span>
             <h3>{cable.name}</h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
         <div className="detail-brief-box is-amber">
@@ -641,14 +652,16 @@ export function MultiDomainInspector({
               居中查看该光缆
             </button>
           )}
-          <a
-            className="mini-action-btn"
-            href={profile.officialUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            TeleGeography 档案 ↗
-          </a>
+          {safeExternalUrl(profile.officialUrl) && (
+            <a
+              className="mini-action-btn"
+              href={safeExternalUrl(profile.officialUrl)!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              TeleGeography 档案 ↗
+            </a>
+          )}
           {onClose && (
             <button type="button" className="mini-action-btn" onClick={onClose}>
               关闭详情
@@ -674,7 +687,7 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">NASA EONET 全球自然异动 · {cat.labelZh}</span>
             <h3>{event.title}</h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
         <div className="detail-brief-box is-teal">
@@ -720,12 +733,12 @@ export function MultiDomainInspector({
           >
             拉近定位事件
           </button>
-          {(event.source_url ?? event.eonet_link) && (
+          {safeExternalUrl(event.source_url ?? event.eonet_link) && (
             <a
               className="mini-action-btn"
-              href={event.source_url ?? event.eonet_link ?? '#'}
+              href={safeExternalUrl(event.source_url ?? event.eonet_link)!}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               NASA 官方事件源 ↗
             </a>
@@ -746,10 +759,11 @@ export function MultiDomainInspector({
   }
 
   if (selection.kind === 'buoy') {
-    const { buoy, globalGrid } = selection
+    const { buoy } = selection
+    const activeGrid = liveGlobalGrid ?? selection.globalGrid ?? null
     const seaAssess = getSeaWeatherAssessment(buoy.wind_speed_kn, buoy.wave_height_m)
-    const modelSample = globalGrid
-      ? sampleGlobalGridPoint(globalGrid, buoy.longitude, buoy.latitude)
+    const modelSample = activeGrid
+      ? sampleGlobalGridPoint(activeGrid, buoy.longitude, buoy.latitude)
       : null
     return (
       <div className="inspector-body detail-card">
@@ -758,7 +772,7 @@ export function MultiDomainInspector({
             <span className="detail-eyebrow">NOAA NDBC 实体物理浮标 · 实测传感器</span>
             <h3>海洋浮标站 #{buoy.station_id}</h3>
           </div>
-          <span className="state-badge is-live">{selection.sourceState}</span>
+          <StateBadge state={toSourceState(selection.sourceState)} />
         </div>
 
         <div className="detail-brief-box is-emerald">
@@ -830,9 +844,16 @@ export function MultiDomainInspector({
           >
             定位实体浮标
           </button>
-          <a className="mini-action-btn" href={buoy.station_url} target="_blank" rel="noreferrer">
-            NOAA 浮标站页 ↗
-          </a>
+          {safeExternalUrl(buoy.station_url) && (
+            <a
+              className="mini-action-btn"
+              href={safeExternalUrl(buoy.station_url)!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              NOAA 浮标站页 ↗
+            </a>
+          )}
           {onClose && (
             <button type="button" className="mini-action-btn" onClick={onClose}>
               关闭详情
@@ -912,7 +933,7 @@ export function MultiDomainInspector({
             className="mini-action-btn"
             href="https://www.swpc.noaa.gov/products/aurora-30-minute-forecast"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
           >
             NOAA SWPC 官网 ↗
           </a>
@@ -946,15 +967,15 @@ export function MultiDomainInspector({
           <span className="content-pill">DERIVED</span>
         </div>
 
-        <div className="flight-route-banner">
-          <div className="flight-airport">
+        <div className="voyage-route-banner">
+          <div className="voyage-stop">
             <strong>起点</strong>
             <span>{plan.from_label}</span>
           </div>
-          <span className="flight-arrow" aria-hidden="true">
+          <span className="voyage-arrow" aria-hidden="true">
             {plan.distance_nm.toLocaleString()} NM
           </span>
-          <div className="flight-airport is-right">
+          <div className="voyage-stop is-right">
             <strong>终点</strong>
             <span>{plan.to_label}</span>
           </div>
@@ -1087,25 +1108,28 @@ export function MultiDomainInspector({
               const utc = formatUtcShort(riseUtc)
               const active = idx === activePassIndex
               return (
-                <button
-                  key={`${pass.norad_id}-${pass.rise_at}`}
-                  type="button"
-                  className={`pass-row ${active ? 'is-active' : ''}`}
-                  onClick={() => onSelectPassIndex?.(idx, pass)}
-                >
-                  <div className="pass-row-head">
-                    <strong>
-                      {pass.category === 'station' ? '★ ' : ''}
-                      {pass.display_name}
-                    </strong>
-                    <span className="pass-el-pill">仰角 {pass.max_elevation_deg.toFixed(0)}°</span>
-                  </div>
-                  <div className="pass-row-meta">
-                    <span>北京 {bjt}</span>
-                    <span>UTC {utc}</span>
-                    <span>历时 {Math.max(1, Math.round(pass.duration_seconds / 60))} 分钟</span>
-                  </div>
-                </button>
+                <div key={`${pass.norad_id}-${pass.rise_at}`} role="listitem">
+                  <button
+                    type="button"
+                    className={`pass-row ${active ? 'is-active' : ''}`}
+                    onClick={() => onSelectPassIndex?.(idx, pass)}
+                  >
+                    <div className="pass-row-head">
+                      <strong>
+                        {pass.category === 'station' ? '★ ' : ''}
+                        {pass.display_name}
+                      </strong>
+                      <span className="pass-el-pill">
+                        仰角 {pass.max_elevation_deg.toFixed(0)}°
+                      </span>
+                    </div>
+                    <div className="pass-row-meta">
+                      <span>北京 {bjt}</span>
+                      <span>UTC {utc}</span>
+                      <span>历时 {Math.max(1, Math.round(pass.duration_seconds / 60))} 分钟</span>
+                    </div>
+                  </button>
+                </div>
               )
             })}
           </div>
@@ -1210,6 +1234,7 @@ export function MultiDomainInspector({
 }
 
 function formatBeijingShort(date: Date): string {
+  if (Number.isNaN(date.getTime())) return '—'
   const bjt = new Date(date.getTime() + 8 * 3600_000)
   const mm = String(bjt.getUTCMonth() + 1).padStart(2, '0')
   const dd = String(bjt.getUTCDate()).padStart(2, '0')
@@ -1219,6 +1244,7 @@ function formatBeijingShort(date: Date): string {
 }
 
 function formatUtcShort(date: Date): string {
+  if (Number.isNaN(date.getTime())) return '—'
   const hh = String(date.getUTCHours()).padStart(2, '0')
   const min = String(date.getUTCMinutes()).padStart(2, '0')
   return `${hh}:${min}`

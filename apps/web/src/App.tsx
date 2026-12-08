@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -52,7 +52,12 @@ import {
 } from './api/earthLive'
 import type { LiveAisPosition } from './api/liveAis'
 import { openLiveAisSocket } from './api/liveAisSocket'
-import { createInitialLiveAisState, reduceLiveAisEvent } from './api/liveAisState'
+import {
+  createInitialLiveAisState,
+  pruneExpiredPositions,
+  reduceLiveAisEvent,
+} from './api/liveAisState'
+import { safeExternalUrl } from './api/safeUrl'
 import {
   fetchFintrafficAis,
   fetchGdacsHazards,
@@ -98,12 +103,15 @@ import {
   type ViewportBounds,
   type WeatherFieldData,
 } from './api/spatial'
-import { loadPlatformStatus, type PlatformStatus } from './api/status'
+import { loadPlatformStatus, type PlatformStatus, type SourceState } from './api/status'
+import { AVIATION_HUB_NAME_ZH } from './components/aviationProfiles'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import type { CameraTarget, DemoSceneItem, EarthLayerMode } from './components/GlobeWorkspace'
 import type { MeasurePointDraft } from './components/globeInteractiveOverlays'
 import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './components/HudCharts'
 import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
 import { LiveAisVesselInspector } from './components/LiveAisVesselInspector'
+import { visibleLiveAisPositions } from './components/liveAisVesselLayer'
 import type { MapSelection } from './components/MapWorkspace'
 import { MultiDomainInspector, type MultiDomainSelection } from './components/MultiDomainInspector'
 import { OceanScopeLogo } from './components/OceanScopeLogo'
@@ -121,7 +129,7 @@ import {
   getEarthquakeAssessment,
   getSeaWeatherAssessment,
 } from './components/domainProfiles'
-import { ALERT_LEVEL_ZH, HUB_NAME_ZH } from './components/zhLabels'
+import { ALERT_LEVEL_ZH } from './components/zhLabels'
 
 const MapWorkspace = lazy(async () => {
   const module = await import('./components/MapWorkspace')
@@ -150,6 +158,31 @@ type RankTab =
   | 'seismic'
   | 'countries'
 type ToastTone = 'default' | 'teal' | 'coral' | 'emerald'
+type FeedLoadStatus = 'loading' | 'ready' | 'unavailable'
+type FeedKey =
+  | 'satellites'
+  | 'voyages'
+  | 'cables'
+  | 'buoys'
+  | 'eonet'
+  | 'flights'
+  | 'corridors'
+  | 'hazards'
+  | 'aurora'
+  | 'fintraffic'
+
+const INITIAL_FEED_STATUS: Record<FeedKey, FeedLoadStatus> = {
+  satellites: 'loading',
+  voyages: 'loading',
+  cables: 'loading',
+  buoys: 'loading',
+  eonet: 'loading',
+  flights: 'loading',
+  corridors: 'loading',
+  hazards: 'loading',
+  aurora: 'loading',
+  fintraffic: 'loading',
+}
 
 type PlatformView =
   | { kind: 'loading' }
@@ -163,7 +196,13 @@ export function App() {
   const [rankTab, setRankTab] = useState<RankTab>('viewport')
   const [searchTerm, setSearchTerm] = useState('')
   const [globalSearchResults, setGlobalSearchResults] = useState<PortRecord[]>([])
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('')
+  const [globalSearchStatus, setGlobalSearchStatus] = useState<
+    'idle' | 'loading' | 'ready' | 'unavailable'
+  >('idle')
+  const [searchActiveIdx, setSearchActiveIdx] = useState(-1)
   const [searchOpen, setSearchOpen] = useState(false)
+  const searchBlurTimerRef = useRef<number | null>(null)
   const [countryFocusPorts, setCountryFocusPorts] = useState<{
     code: string
     records: PortRecord[]
@@ -175,6 +214,9 @@ export function App() {
   const [liveAis, setLiveAis] = useState(createInitialLiveAisState)
   const [liveAisTransportConnected, setLiveAisTransportConnected] = useState(false)
   const [liveAisTransportIssue, setLiveAisTransportIssue] = useState<string | null>(null)
+  const [liveAisReconnectKey, setLiveAisReconnectKey] = useState(0)
+  const [liveAisNowMs, setLiveAisNowMs] = useState(() => Date.now())
+  const liveAisBackoffRef = useRef(0)
   const [selectedLiveAisMmsi, setSelectedLiveAisMmsi] = useState<string | null>(null)
 
   const [platform, setPlatform] = useState<PlatformView>({ kind: 'loading' })
@@ -182,6 +224,8 @@ export function App() {
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true)
   const [syncingFeeds, setSyncingFeeds] = useState(false)
   const [bounds, setBounds] = useState<ViewportBounds | null>(null)
+  const boundsRef = useRef<ViewportBounds | null>(null)
+  const spatialSeqRef = useRef(0)
   const [spatial, setSpatial] = useState<SpatialSnapshot | null>(null)
   const [spatialLoading, setSpatialLoading] = useState(false)
   const [selected, setSelected] = useState<MapSelection | null>(null)
@@ -191,6 +235,17 @@ export function App() {
   const [weatherField, setWeatherField] = useState<WeatherFieldData | null>(null)
   const [globalGrid, setGlobalGrid] = useState<GlobalWeatherGridData | null>(null)
   const [earthMode, setEarthMode] = useState<EarthLayerMode>('satellite')
+  const [feedStatuses, setFeedStatuses] =
+    useState<Record<FeedKey, FeedLoadStatus>>(INITIAL_FEED_STATUS)
+
+  // Async action cancellation refs to prevent stale response overwrites
+  const measureAbortRef = useRef<AbortController | null>(null)
+  const passesAbortRef = useRef<AbortController | null>(null)
+  const countryAbortRef = useRef<AbortController | null>(null)
+  const briefAbortRef = useRef<AbortController | null>(null)
+  const reviewAbortRef = useRef<AbortController | null>(null)
+  const [riskActionError, setRiskActionError] = useState<string | null>(null)
+  const [intelActionError, setIntelActionError] = useState<string | null>(null)
 
   // Interactive Spatial Layers
   const [portsVisible, setPortsVisible] = useState(true)
@@ -244,6 +299,43 @@ export function App() {
   const [intelPresets, setIntelPresets] = useState<RegionPreset[]>([])
   const [intelBrief, setIntelBrief] = useState<IntelligenceBriefData | null>(null)
   const [intelLoading, setIntelLoading] = useState(false)
+
+  const tourDataRef = useRef({
+    satellitesData,
+    hazardsData,
+    voyagesData,
+  })
+  useEffect(() => {
+    tourDataRef.current = { satellitesData, hazardsData, voyagesData }
+  }, [satellitesData, hazardsData, voyagesData])
+
+  useEffect(() => {
+    boundsRef.current = bounds
+  }, [bounds])
+
+  // Cleanup pending async requests & timers on unmount
+  useEffect(() => {
+    return () => {
+      measureAbortRef.current?.abort()
+      passesAbortRef.current?.abort()
+      countryAbortRef.current?.abort()
+      briefAbortRef.current?.abort()
+      reviewAbortRef.current?.abort()
+      if (searchBlurTimerRef.current !== null) {
+        window.clearTimeout(searchBlurTimerRef.current)
+      }
+    }
+  }, [])
+
+  // Periodically prune expired Live AIS vessels (>5 min) and advance freshness clock
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now()
+      setLiveAisNowMs(now)
+      setLiveAis((state) => pruneExpiredPositions(state, now))
+    }, 15_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const notify = useCallback((text: string, tone: ToastTone = 'default') => {
     setActionToast({ text, tone })
@@ -329,20 +421,64 @@ export function App() {
       if (freshGlobal && Array.isArray(freshGlobal.cells)) {
         setGlobalGrid(freshGlobal)
       }
-      if (freshFlights && Array.isArray(freshFlights.flights)) setFlightsData(freshFlights)
-      if (freshHazards && Array.isArray(freshHazards.events)) setHazardsData(freshHazards)
-      if (freshFintraffic && Array.isArray(freshFintraffic.vessels))
+      if (freshFlights && Array.isArray(freshFlights.flights)) {
+        setFlightsData(freshFlights)
+        setFeedStatuses((prev) => ({ ...prev, flights: 'ready' }))
+      }
+      if (freshHazards && Array.isArray(freshHazards.events)) {
+        setHazardsData(freshHazards)
+        setFeedStatuses((prev) => ({ ...prev, hazards: 'ready' }))
+      }
+      if (freshFintraffic && Array.isArray(freshFintraffic.vessels)) {
         setFintrafficData(freshFintraffic)
-      if (freshCorridors && Array.isArray(freshCorridors.corridors))
+        setFeedStatuses((prev) => ({ ...prev, fintraffic: 'ready' }))
+      }
+      if (freshCorridors && Array.isArray(freshCorridors.corridors)) {
         setCorridorsData(freshCorridors)
-      if (freshSatellites && Array.isArray(freshSatellites.satellites))
+        setFeedStatuses((prev) => ({ ...prev, corridors: 'ready' }))
+      }
+      if (freshSatellites && Array.isArray(freshSatellites.satellites)) {
         setSatellitesData(freshSatellites)
-      if (freshVoyages && Array.isArray(freshVoyages.voyages)) setVoyagesData(freshVoyages)
-      if (freshCables && Array.isArray(freshCables.cables)) setCablesData(freshCables)
-      if (freshAurora && Array.isArray(freshAurora.points)) setAuroraData(freshAurora)
-      if (freshEonet && Array.isArray(freshEonet.events)) setEonetData(freshEonet)
-      if (freshBuoys && Array.isArray(freshBuoys.buoys)) setBuoysData(freshBuoys)
-      setRefreshKey((value) => value + 1)
+        setFeedStatuses((prev) => ({ ...prev, satellites: 'ready' }))
+      }
+      if (freshVoyages && Array.isArray(freshVoyages.voyages)) {
+        setVoyagesData(freshVoyages)
+        setFeedStatuses((prev) => ({ ...prev, voyages: 'ready' }))
+      }
+      if (freshCables && Array.isArray(freshCables.cables)) {
+        setCablesData(freshCables)
+        setFeedStatuses((prev) => ({ ...prev, cables: 'ready' }))
+      }
+      if (freshAurora && Array.isArray(freshAurora.points)) {
+        setAuroraData(freshAurora)
+        setFeedStatuses((prev) => ({ ...prev, aurora: 'ready' }))
+      }
+      if (freshEonet && Array.isArray(freshEonet.events)) {
+        setEonetData(freshEonet)
+        setFeedStatuses((prev) => ({ ...prev, eonet: 'ready' }))
+      }
+      if (freshBuoys && Array.isArray(freshBuoys.buoys)) {
+        setBuoysData(freshBuoys)
+        setFeedStatuses((prev) => ({ ...prev, buoys: 'ready' }))
+      }
+
+      // Refresh only DB-backed status/runs/risk & current viewport (avoid full 22-request storm & WS teardown)
+      const currentBounds = boundsRef.current
+      const seq = ++spatialSeqRef.current
+      void Promise.all([
+        loadPlatformStatus().catch(() => null),
+        loadIngestionRuns(undefined, 25).catch(() => null),
+        loadRiskIndicators().catch(() => null),
+        currentBounds
+          ? loadSpatialSnapshot(currentBounds).catch(() => null)
+          : Promise.resolve(null),
+      ]).then(([nextStatus, nextRuns, nextRisks, nextSpatial]) => {
+        if (nextStatus) setPlatform({ kind: 'ready', status: nextStatus })
+        if (nextRuns) setIngestionRuns(nextRuns)
+        if (nextRisks) setRiskData(nextRisks)
+        if (nextSpatial && spatialSeqRef.current === seq) setSpatial(nextSpatial)
+      })
+
       if (eqReport && freshWeather) {
         notify(
           `官源同步成功：USGS 24h 地震 ${eqReport.records_accepted} 条 · 全球气象网格 ${freshGlobal?.cells.length ?? 0} 点`,
@@ -376,6 +512,7 @@ export function App() {
       setPointWeatherLoading(selection.kind === 'coordinate' || selection.kind === 'weather')
       setSelectedLiveAisMmsi(null)
       setMultiSelection(null)
+      setHighlightedPass(null)
       setSelected(selection)
       if (
         selection.kind === 'port' &&
@@ -433,6 +570,7 @@ export function App() {
       setPointWeather(null)
       setSelected(null)
       setMultiSelection(null)
+      setHighlightedPass(null)
       setSelectedLiveAisMmsi(position.mmsi)
       setSpatialMode('2d')
       notify(`已选中实时船舶 MMSI ${position.mmsi}（可点击“定位船舶 / 跟随船舶”）`, 'emerald')
@@ -446,10 +584,11 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setMultiSelection({
         kind: 'flight',
         flight,
-        sourceState: flightsData?.source_state ?? 'LIVE',
+        sourceState: flightsData?.source_state ?? 'OFFLINE',
         attribution: flightsData?.attribution_text ?? 'adsb.lol (ODbL 1.0) + adsbdb.com',
         coverage: flightsData?.coverage ?? '9 个国际枢纽空域（250 NM）',
       })
@@ -477,10 +616,11 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setMultiSelection({
         kind: 'hazard',
         hazard,
-        sourceState: hazardsData?.source_state ?? 'LIVE',
+        sourceState: hazardsData?.source_state ?? 'OFFLINE',
         attribution: hazardsData?.attribution_text ?? 'UN / European Commission GDACS',
       })
       focusCoordinate(hazard.longitude, hazard.latitude, hazard.name, 2.35, true)
@@ -498,10 +638,11 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setMultiSelection({
         kind: 'fintraffic',
         vessel,
-        sourceState: fintrafficData?.source_state ?? 'LIVE',
+        sourceState: fintrafficData?.source_state ?? 'OFFLINE',
         attribution:
           fintrafficData?.attribution_text ?? 'Fintraffic (meri.digitraffic.fi), CC BY 4.0',
         coverage: fintrafficData?.coverage ?? '芬兰水域与波罗的海 AIS 网络',
@@ -521,10 +662,11 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setMultiSelection({
         kind: 'corridor',
         corridor,
-        weatherState: corridorsData?.weather_source_state ?? 'LIVE',
+        weatherState: corridorsData?.weather_source_state ?? 'OFFLINE',
         attribution:
           corridorsData?.attribution_text ?? 'UN/LOCODE 参考海运走廊 + Open-Meteo MODEL DATA',
       })
@@ -541,11 +683,12 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setTourActive(false)
       setMultiSelection({
         kind: 'satellite',
         satellite,
-        sourceState: satellitesData?.source_state ?? 'LIVE',
+        sourceState: satellitesData?.source_state ?? 'OFFLINE',
         attribution: satellitesData?.attribution_text ?? 'CelesTrak NORAD GP Ephemeris',
       })
       focusCoordinate(satellite.longitude, satellite.latitude, satellite.display_name, 3.28, false)
@@ -563,11 +706,12 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setTourActive(false)
       setMultiSelection({
         kind: 'voyage',
         voyage,
-        sourceState: voyagesData?.source_state ?? 'LIVE',
+        sourceState: voyagesData?.source_state ?? 'OFFLINE',
         attribution:
           voyagesData?.attribution_text ??
           'Fintraffic (CC BY 4.0) 实船靠港计划 + UNECE UN/LOCODE 真实港口坐标',
@@ -586,11 +730,12 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setTourActive(false)
       setMultiSelection({
         kind: 'cable',
         cable,
-        sourceState: cablesData?.source_state ?? 'LIVE',
+        sourceState: cablesData?.source_state ?? 'OFFLINE',
         attribution: cablesData?.attribution_text ?? 'TeleGeography Submarine Cable Map',
       })
       const firstSeg = cable.segments[0]
@@ -610,11 +755,12 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setTourActive(false)
       setMultiSelection({
         kind: 'eonet',
         event,
-        sourceState: eonetData?.source_state ?? 'LIVE',
+        sourceState: eonetData?.source_state ?? 'OFFLINE',
         attribution: eonetData?.attribution_text ?? 'NASA Earth Observatory EONET v3',
       })
       focusCoordinate(event.longitude, event.latitude, event.title, 2.25, false)
@@ -629,13 +775,13 @@ export function App() {
       setSelectedLiveAisMmsi(null)
       setMarine(null)
       setPointWeather(null)
+      setHighlightedPass(null)
       setTourActive(false)
       setMultiSelection({
         kind: 'buoy',
         buoy,
-        sourceState: buoysData?.source_state ?? 'LIVE',
+        sourceState: buoysData?.source_state ?? 'OFFLINE',
         attribution: buoysData?.attribution_text ?? 'NOAA National Data Buoy Center (NDBC)',
-        globalGrid,
       })
       focusCoordinate(buoy.longitude, buoy.latitude, `浮标 #${buoy.station_id}`, 2.18, false)
       notify(
@@ -643,7 +789,7 @@ export function App() {
         'emerald',
       )
     },
-    [buoysData, focusCoordinate, globalGrid, notify],
+    [buoysData, focusCoordinate, notify],
   )
 
   const inspectAurora = useCallback(() => {
@@ -652,6 +798,7 @@ export function App() {
     setSelectedLiveAisMmsi(null)
     setMarine(null)
     setPointWeather(null)
+    setHighlightedPass(null)
     setTourActive(false)
     setAuroraVisible(true)
     setMultiSelection({ kind: 'aurora', aurora: auroraData })
@@ -670,6 +817,9 @@ export function App() {
         notify(`起点已选：${point.label} · 请点击地球上任意港口或海域作为终点`, 'teal')
         return
       }
+      measureAbortRef.current?.abort()
+      const controller = new AbortController()
+      measureAbortRef.current = controller
       setMeasureMode(false)
       notify(`正在计算 ${measureOrigin.label} ↔ ${point.label} 大圆航程与沿线海况风险…`, 'teal')
       try {
@@ -680,7 +830,9 @@ export function App() {
           toLon: point.longitude,
           fromLabel: measureOrigin.label,
           toLabel: point.label,
+          signal: controller.signal,
         })
+        if (controller.signal.aborted) return
         setRoutePlan(plan)
         setSelected(null)
         setSelectedLiveAisMmsi(null)
@@ -699,8 +851,12 @@ export function App() {
           `航线规划完成：${plan.distance_nm.toLocaleString()} 海里（18 节约 ${plan.eta_estimates[1]?.days.toFixed(1) ?? '—'} 天）`,
           'emerald',
         )
-      } catch {
-        notify('航线规划请求失败，请检查后端服务状态', 'coral')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!controller.signal.aborted) {
+          setMeasureOrigin(null)
+          notify('航线规划请求失败，请检查后端服务状态', 'coral')
+        }
       }
     },
     [focusCoordinate, measureOrigin, notify],
@@ -711,6 +867,7 @@ export function App() {
       setSpatialMode('3d')
       setMeasureOrigin({ latitude: lat, longitude: lon, label })
       setRoutePlan(null)
+      setHighlightedPass(null)
       setMeasureMode(true)
       notify(`已将 ${label} 设为测距起点，请在三维地球点击任意终点港口或海域`, 'teal')
     },
@@ -719,9 +876,18 @@ export function App() {
 
   const handlePredictPasses = useCallback(
     async (lat: number, lon: number, label: string) => {
+      passesAbortRef.current?.abort()
+      const controller = new AbortController()
+      passesAbortRef.current = controller
       notify(`正在基于 CelesTrak 星历推演 ${label} 未来 24h 空间站/卫星过境…`, 'teal')
       try {
-        const snapshot = await fetchSatellitePasses({ latitude: lat, longitude: lon, hours: 24 })
+        const snapshot = await fetchSatellitePasses({
+          latitude: lat,
+          longitude: lon,
+          hours: 24,
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
         const stationIdx = snapshot.passes.findIndex((p) => p.category === 'station')
         const activeIdx = stationIdx >= 0 ? stationIdx : 0
         const activePass = snapshot.passes[activeIdx] ?? null
@@ -740,8 +906,11 @@ export function App() {
             : `${label} 未来 24h 暂无仰角 ≥ 10° 重点卫星过境`,
           'emerald',
         )
-      } catch {
-        notify('卫星过境预测暂不可用（CelesTrak 星历未就绪）', 'coral')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!controller.signal.aborted) {
+          notify('卫星过境预测暂不可用（CelesTrak 星历未就绪）', 'coral')
+        }
       }
     },
     [focusCoordinate, notify],
@@ -761,16 +930,47 @@ export function App() {
     setSpatialMode('2d')
   }, [])
 
-  // Live AIS same-origin WebSocket
+  // Live AIS same-origin WebSocket with bounded exponential-backoff auto-reconnect
   useEffect(() => {
     const controller = new AbortController()
     let socket: ReturnType<typeof openLiveAisSocket> | null = null
+    let reconnectTimer: number | null = null
+
+    const scheduleReconnect = () => {
+      if (controller.signal.aborted || reconnectTimer !== null) return
+      const attempt = Math.min(liveAisBackoffRef.current, 4)
+      const delayMs = Math.min(30_000, 2_000 * 2 ** attempt)
+      liveAisBackoffRef.current = attempt + 1
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
+        if (!controller.signal.aborted) {
+          setLiveAisReconnectKey((v) => v + 1)
+        }
+      }, delayMs)
+    }
+
     try {
       socket = openLiveAisSocket({
         pageUrl: window.location.href,
         signal: controller.signal,
-        onEvent: (event) => setLiveAis((state) => reduceLiveAisEvent(state, event)),
-        onConnectionChange: setLiveAisTransportConnected,
+        onEvent: (event) => {
+          setLiveAis((state) => {
+            const next = reduceLiveAisEvent(state, event)
+            if (next.requiresSnapshot && !state.requiresSnapshot) {
+              scheduleReconnect()
+            }
+            return next
+          })
+        },
+        onConnectionChange: (connected) => {
+          setLiveAisTransportConnected(connected)
+          if (connected) {
+            liveAisBackoffRef.current = 0
+            setLiveAisTransportIssue(null)
+          } else if (!controller.signal.aborted) {
+            scheduleReconnect()
+          }
+        },
         onMalformedFrame: () =>
           setLiveAisTransportIssue('实时船舶 WebSocket 收到不支持的帧格式，连接已关闭。'),
       })
@@ -778,14 +978,16 @@ export function App() {
       queueMicrotask(() => {
         if (!controller.signal.aborted) {
           setLiveAisTransportIssue('无法建立实时船舶 WebSocket 连接。')
+          scheduleReconnect()
         }
       })
     }
     return () => {
       controller.abort()
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
       socket?.close()
     }
-  }, [refreshKey])
+  }, [refreshKey, liveAisReconnectKey])
 
   // Platform status + Phase 4/5/6/8/B3 analytical summaries + Open-Meteo global wind/wave vector field
   useEffect(() => {
@@ -831,66 +1033,97 @@ export function App() {
         // Optional analytical feeds degrade cleanly to DATA UNAVAILABLE.
       })
 
-    // Non-blocking multi-domain real feeds (each populates independently without delaying initial map)
+    // Non-blocking multi-domain real feeds with explicit ready/unavailable tracking
+    const markFeed = (key: FeedKey, status: FeedLoadStatus) => {
+      if (!controller.signal.aborted) {
+        setFeedStatuses((prev) => (prev[key] === status ? prev : { ...prev, [key]: status }))
+      }
+    }
     void fetchMaritimeCorridors({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.corridors)) setCorridorsData(data)
+        if (!controller.signal.aborted && Array.isArray(data.corridors)) {
+          setCorridorsData(data)
+          markFeed('corridors', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('corridors', 'unavailable'))
     void fetchGdacsHazards({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.events)) setHazardsData(data)
+        if (!controller.signal.aborted && Array.isArray(data.events)) {
+          setHazardsData(data)
+          markFeed('hazards', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('hazards', 'unavailable'))
     void fetchFintrafficAis({ limit: 400, signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.vessels)) setFintrafficData(data)
+        if (!controller.signal.aborted && Array.isArray(data.vessels)) {
+          setFintrafficData(data)
+          markFeed('fintraffic', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('fintraffic', 'unavailable'))
     void fetchLiveFlights({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.flights)) setFlightsData(data)
+        if (!controller.signal.aborted && Array.isArray(data.flights)) {
+          setFlightsData(data)
+          markFeed('flights', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('flights', 'unavailable'))
     void fetchLiveSatellites({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.satellites)) setSatellitesData(data)
+        if (!controller.signal.aborted && Array.isArray(data.satellites)) {
+          setSatellitesData(data)
+          markFeed('satellites', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('satellites', 'unavailable'))
     void fetchRealShipVoyages({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.voyages)) setVoyagesData(data)
+        if (!controller.signal.aborted && Array.isArray(data.voyages)) {
+          setVoyagesData(data)
+          markFeed('voyages', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('voyages', 'unavailable'))
     void fetchSubmarineCables({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.cables)) setCablesData(data)
+        if (!controller.signal.aborted && Array.isArray(data.cables)) {
+          setCablesData(data)
+          markFeed('cables', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('cables', 'unavailable'))
     void fetchAuroraSnapshot({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.points)) setAuroraData(data)
+        if (!controller.signal.aborted && Array.isArray(data.points)) {
+          setAuroraData(data)
+          markFeed('aurora', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('aurora', 'unavailable'))
     void fetchEonetEvents({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.events)) setEonetData(data)
+        if (!controller.signal.aborted && Array.isArray(data.events)) {
+          setEonetData(data)
+          markFeed('eonet', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('eonet', 'unavailable'))
     void fetchNdbcBuoys({ signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted && Array.isArray(data.buoys)) setBuoysData(data)
+        if (!controller.signal.aborted && Array.isArray(data.buoys)) {
+          setBuoysData(data)
+          markFeed('buoys', 'ready')
+        }
       })
-      .catch(() => {})
+      .catch(() => markFeed('buoys', 'unavailable'))
 
     return () => controller.abort()
   }, [refreshKey])
 
-  // Polite visibility-aware live auto-refresh scheduler:
-  // - Live AIS updates continuously via WebSocket
-  // - Status, risk indicators & viewport earthquakes poll every 2 min
-  // - USGS official 24h feed syncs every 5 min (keeps USGS LIVE without expiring)
-  // - Open-Meteo global ocean currents / wind / temperature grid refreshes every 10 min
+  // Polite visibility-aware live auto-refresh scheduler (uses boundsRef so panning never resets cadence)
   useEffect(() => {
     if (!autoRefreshEnabled) return
     let tickCount = 0
@@ -907,21 +1140,31 @@ export function App() {
           if (risks) setRiskData(risks)
         })
         .catch(() => {})
-      if (bounds) {
-        void loadSpatialSnapshot(bounds)
-          .then((snapshot) => setSpatial(snapshot))
+      const activeBounds = boundsRef.current
+      if (activeBounds) {
+        const seq = ++spatialSeqRef.current
+        void loadSpatialSnapshot(activeBounds)
+          .then((snapshot) => {
+            if (spatialSeqRef.current === seq) setSpatial(snapshot)
+          })
           .catch(() => {})
       }
 
       // Every 2 min: also refresh keyless Fintraffic Baltic live AIS & real single-ship voyages
       void fetchFintrafficAis({ limit: 400 })
         .then((data) => {
-          if (Array.isArray(data.vessels)) setFintrafficData(data)
+          if (Array.isArray(data.vessels)) {
+            setFintrafficData(data)
+            setFeedStatuses((prev) => ({ ...prev, fintraffic: 'ready' }))
+          }
         })
         .catch(() => {})
       void fetchRealShipVoyages()
         .then((data) => {
-          if (Array.isArray(data.voyages)) setVoyagesData(data)
+          if (Array.isArray(data.voyages)) {
+            setVoyagesData(data)
+            setFeedStatuses((prev) => ({ ...prev, voyages: 'ready' }))
+          }
         })
         .catch(() => {})
 
@@ -930,125 +1173,150 @@ export function App() {
         void refreshEarthquakesFeed('day').catch(() => {})
         void fetchLiveFlights({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.flights)) setFlightsData(data)
+            if (Array.isArray(data.flights)) {
+              setFlightsData(data)
+              setFeedStatuses((prev) => ({ ...prev, flights: 'ready' }))
+            }
           })
           .catch(() => {})
       }
 
       // Every 10 min (tick 5, 10, 15...): refresh Open-Meteo global grid, GDACS hazards, corridors & satellites
       if (tickCount % 5 === 0) {
-        void Promise.all([loadWeatherField(true), loadGlobalWeatherGrid(true)])
+        void Promise.all([loadWeatherField(false), loadGlobalWeatherGrid(false)])
           .then(([wField, gGrid]) => {
             if (wField && Array.isArray(wField.stations)) setWeatherField(wField)
             if (gGrid && Array.isArray(gGrid.cells)) setGlobalGrid(gGrid)
           })
           .catch(() => {})
-        void fetchGdacsHazards({ refresh: true })
+        void fetchGdacsHazards({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.events)) setHazardsData(data)
+            if (Array.isArray(data.events)) {
+              setHazardsData(data)
+              setFeedStatuses((prev) => ({ ...prev, hazards: 'ready' }))
+            }
           })
           .catch(() => {})
         void fetchMaritimeCorridors()
           .then((data) => {
-            if (Array.isArray(data.corridors)) setCorridorsData(data)
+            if (Array.isArray(data.corridors)) {
+              setCorridorsData(data)
+              setFeedStatuses((prev) => ({ ...prev, corridors: 'ready' }))
+            }
           })
           .catch(() => {})
         void fetchLiveSatellites({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.satellites)) setSatellitesData(data)
+            if (Array.isArray(data.satellites)) {
+              setSatellitesData(data)
+              setFeedStatuses((prev) => ({ ...prev, satellites: 'ready' }))
+            }
           })
           .catch(() => {})
         void fetchAuroraSnapshot({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.points)) setAuroraData(data)
+            if (Array.isArray(data.points)) {
+              setAuroraData(data)
+              setFeedStatuses((prev) => ({ ...prev, aurora: 'ready' }))
+            }
           })
           .catch(() => {})
         void fetchEonetEvents({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.events)) setEonetData(data)
+            if (Array.isArray(data.events)) {
+              setEonetData(data)
+              setFeedStatuses((prev) => ({ ...prev, eonet: 'ready' }))
+            }
           })
           .catch(() => {})
         void fetchNdbcBuoys({ refresh: false })
           .then((data) => {
-            if (Array.isArray(data.buoys)) setBuoysData(data)
+            if (Array.isArray(data.buoys)) {
+              setBuoysData(data)
+              setFeedStatuses((prev) => ({ ...prev, buoys: 'ready' }))
+            }
           })
           .catch(() => {})
       }
     }, 120_000)
 
     return () => window.clearInterval(intervalId)
-  }, [autoRefreshEnabled, bounds])
+  }, [autoRefreshEnabled])
 
-  // Guided Global Auto-Tour (cycles smoothly across live planetary hotspots; immediately yields to manual drag/wheel)
+  // Guided Global Auto-Tour (reads live hotspots via tourDataRef so background refreshes never reset to Stop 1)
   useEffect(() => {
     if (!tourActive) return
-    const tiangong = satellitesData?.satellites.find(
-      (s) => s.object_name.includes('TIANHE') || s.category === 'station',
-    )
-    const activeHazard = hazardsData?.events[0]
-    const firstVoyage = voyagesData?.voyages[0]
-    const firstVoyMid = firstVoyage?.waypoints[Math.floor(firstVoyage.waypoints.length / 2)]
+    const buildStops = () => {
+      const { satellitesData: sat, hazardsData: haz, voyagesData: voy } = tourDataRef.current
+      const tiangong = sat?.satellites.find(
+        (s) => s.object_name.includes('TIANHE') || s.category === 'station',
+      )
+      const activeHazard = haz?.events[0]
+      const firstVoyage = voy?.voyages[0]
+      const firstVoyMid = firstVoyage?.waypoints[Math.floor(firstVoyage.waypoints.length / 2)]
 
-    const stops: Array<{ lon: number; lat: number; dist: number; label: string; desc: string }> = [
-      {
-        lon: tiangong?.longitude ?? 116.0,
-        lat: tiangong?.latitude ?? 30.0,
-        dist: 3.1,
-        label: tiangong ? `在轨航天器 · ${tiangong.display_name}` : '近地轨道卫星网',
-        desc: tiangong
-          ? `巡航 1/7：飞掠 ${tiangong.display_name}（轨高 ${Math.round(tiangong.altitude_km)} km）`
-          : '巡航 1/7：近地轨道真实在轨卫星与空间站（CelesTrak NORAD）',
-      },
-      {
-        lon: firstVoyMid?.longitude ?? 22.5,
-        lat: firstVoyMid?.latitude ?? 59.5,
-        dist: 2.1,
-        label: '波罗的海实船航次与 AIS',
-        desc: firstVoyage
-          ? `巡航 2/7：波罗的海真实单船航次 · ${firstVoyage.vessel_name}（Fintraffic）`
-          : '巡航 2/7：芬兰湾与波罗的海实时船舶与实船航次',
-      },
-      {
-        lon: activeHazard?.longitude ?? 138.0,
-        lat: activeHazard?.latitude ?? 34.0,
-        dist: 2.35,
-        label: activeHazard ? activeHazard.name : '环太平洋地震与灾情带',
-        desc: activeHazard
-          ? `巡航 3/7：GDACS 活跃预警 · ${activeHazard.name}`
-          : '巡航 3/7：环太平洋 USGS 24h 实时地震与气象监测带',
-      },
-      {
-        lon: 119.0,
-        lat: 25.0,
-        dist: 2.35,
-        label: '东亚空海走廊',
-        desc: '巡航 4/7：东亚国际实测 ADS-B 航班与远东干线航道',
-      },
-      {
-        lon: 38.0,
-        lat: 21.0,
-        dist: 2.4,
-        label: '红海苏伊士海底光缆与航运咽喉',
-        desc: '巡航 5/7：红海与苏伊士运河 · 洲际海底光缆与欧亚主干航道',
-      },
-      {
-        lon: 103.8,
-        lat: 1.3,
-        dist: 2.25,
-        label: '马六甲海峡与新加坡枢纽',
-        desc: '巡航 6/7：马六甲海峡 · 全球港口网络与实时海况监测',
-      },
-      {
-        lon: -90.0,
-        lat: 28.8,
-        dist: 2.25,
-        label: '美国墨西哥湾历史 AIS',
-        desc: '巡航 7/7：美国墨西哥湾 MarineCadastre 历史航迹与风场',
-      },
-    ]
+      return [
+        {
+          lon: tiangong?.longitude ?? 116.0,
+          lat: tiangong?.latitude ?? 30.0,
+          dist: 3.1,
+          label: tiangong ? `在轨航天器 · ${tiangong.display_name}` : '近地轨道卫星网',
+          desc: tiangong
+            ? `巡航 1/7：飞掠 ${tiangong.display_name}（轨高 ${Math.round(tiangong.altitude_km)} km）`
+            : '巡航 1/7：近地轨道真实在轨卫星与空间站（CelesTrak NORAD）',
+        },
+        {
+          lon: firstVoyMid?.longitude ?? 22.5,
+          lat: firstVoyMid?.latitude ?? 59.5,
+          dist: 2.1,
+          label: '波罗的海实船航次与 AIS',
+          desc: firstVoyage
+            ? `巡航 2/7：波罗的海真实单船航次 · ${firstVoyage.vessel_name}（Fintraffic）`
+            : '巡航 2/7：芬兰湾与波罗的海实时船舶与实船航次',
+        },
+        {
+          lon: activeHazard?.longitude ?? 138.0,
+          lat: activeHazard?.latitude ?? 34.0,
+          dist: 2.35,
+          label: activeHazard ? activeHazard.name : '环太平洋地震与灾情带',
+          desc: activeHazard
+            ? `巡航 3/7：GDACS 活跃预警 · ${activeHazard.name}`
+            : '巡航 3/7：环太平洋 USGS 24h 实时地震与气象监测带',
+        },
+        {
+          lon: 119.0,
+          lat: 25.0,
+          dist: 2.35,
+          label: '东亚空海走廊',
+          desc: '巡航 4/7：东亚国际实测 ADS-B 航班与远东干线航道',
+        },
+        {
+          lon: 38.0,
+          lat: 21.0,
+          dist: 2.4,
+          label: '红海苏伊士海底光缆与航运咽喉',
+          desc: '巡航 5/7：红海与苏伊士运河 · 洲际海底光缆与欧亚主干航道',
+        },
+        {
+          lon: 103.8,
+          lat: 1.3,
+          dist: 2.25,
+          label: '马六甲海峡与新加坡枢纽',
+          desc: '巡航 6/7：马六甲海峡 · 全球港口网络与实时海况监测',
+        },
+        {
+          lon: -90.0,
+          lat: 28.8,
+          dist: 2.25,
+          label: '美国墨西哥湾历史 AIS',
+          desc: '巡航 7/7：美国墨西哥湾 MarineCadastre 历史航迹与风场',
+        },
+      ]
+    }
 
     let idx = 0
     const visit = (stepIdx: number) => {
+      const stops = buildStops()
       const s = stops[stepIdx % stops.length]!
       focusCoordinate(s.lon, s.lat, s.label, s.dist, false)
       notify(s.desc, 'teal')
@@ -1057,23 +1325,24 @@ export function App() {
     visit(idx)
     const timerId = window.setInterval(() => {
       if (document.hidden) return
-      idx = (idx + 1) % stops.length
+      idx = (idx + 1) % 7
       visit(idx)
     }, 7500)
 
     return () => window.clearInterval(timerId)
-  }, [tourActive, focusCoordinate, notify, satellitesData, hazardsData, voyagesData])
+  }, [tourActive, focusCoordinate, notify])
 
   // Bounded spatial viewport snapshot (ports + earthquakes)
   useEffect(() => {
     if (!bounds) return
     const controller = new AbortController()
+    const seq = ++spatialSeqRef.current
     let active = true
     const timer = window.setTimeout(() => {
       setSpatialLoading(true)
       void loadSpatialSnapshot(bounds, controller.signal)
         .then((snapshot) => {
-          if (active) setSpatial(snapshot)
+          if (active && spatialSeqRef.current === seq) setSpatial(snapshot)
         })
         .catch(() => {
           // Aborted viewport requests are replaced by the latest bounds.
@@ -1089,15 +1358,25 @@ export function App() {
     }
   }, [bounds, refreshKey])
 
-  // Debounced full-catalog backend port search (queries all 17,600+ ports!)
+  // Debounced full-catalog backend port search (queries all 17,600+ ports, distinguishes 503 vs empty)
   useEffect(() => {
     const trimmed = searchTerm.trim()
     if (trimmed.length < 2) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
+      setGlobalSearchStatus('loading')
       void searchGlobalPorts(trimmed, controller.signal)
-        .then((records) => {
-          if (!controller.signal.aborted) setGlobalSearchResults(records)
+        .then((result) => {
+          if (controller.signal.aborted) return
+          setGlobalSearchQuery(trimmed)
+          if (result.kind === 'ready') {
+            setGlobalSearchResults(result.records)
+            setGlobalSearchStatus('ready')
+          } else {
+            setGlobalSearchResults([])
+            setGlobalSearchStatus('unavailable')
+          }
+          setSearchActiveIdx(-1)
         })
         .catch(() => {
           // Aborted search request
@@ -1169,7 +1448,10 @@ export function App() {
     )
   }, [earthquakes, searchTerm])
 
-  const liveVesselsList = useMemo(() => Object.values(liveAis.positions), [liveAis.positions])
+  const liveVesselsList = useMemo(
+    () => visibleLiveAisPositions(liveAis, liveAisNowMs, liveAisTransportConnected),
+    [liveAis, liveAisNowMs, liveAisTransportConnected],
+  )
   const liveAisUsable =
     liveAisTransportConnected &&
     !liveAis.requiresSnapshot &&
@@ -1178,39 +1460,72 @@ export function App() {
 
   const handleSelectCountryTop = useCallback(
     async (countryCode: string) => {
+      countryAbortRef.current?.abort()
+      const controller = new AbortController()
+      countryAbortRef.current = controller
       notify(`正在检索 ${countryCode} 公开港口并定位…`)
-      const records = await loadCountryPorts(countryCode)
-      if (records.length === 0) {
-        notify(`${countryCode} 暂无可定位的公开港口坐标`, 'coral')
-        return
+      try {
+        const result = await loadCountryPorts(countryCode, controller.signal)
+        if (controller.signal.aborted) return
+        if (result.kind === 'unavailable') {
+          notify(`${countryCode} 港口检索失败：DATA UNAVAILABLE (${result.message})`, 'coral')
+          return
+        }
+        const records = result.records
+        if (records.length === 0) {
+          notify(`${countryCode} 暂无可定位的公开港口坐标`, 'coral')
+          return
+        }
+        setCountryFocusPorts({ code: countryCode, records })
+        setPortsVisible(true)
+        setRankTab('viewport')
+        const first = records.find((r) => r.longitude !== null && r.latitude !== null)
+        if (first && first.longitude !== null && first.latitude !== null) {
+          focusCoordinate(first.longitude, first.latitude, `${countryCode} · ${first.name}`, 2.3)
+          setSelected({ kind: 'port', record: first })
+          setHighlightedPass(null)
+        }
+        notify(
+          `已载入 ${countryCode} 港口 ${records.length} 处（点击“清除筛选”恢复全球视口）`,
+          'emerald',
+        )
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        notify(`${countryCode} 港口检索失败`, 'coral')
       }
-      setCountryFocusPorts({ code: countryCode, records })
-      setPortsVisible(true)
-      setRankTab('viewport')
-      const first = records.find((r) => r.longitude !== null && r.latitude !== null)
-      if (first && first.longitude !== null && first.latitude !== null) {
-        focusCoordinate(first.longitude, first.latitude, `${countryCode} · ${first.name}`, 2.3)
-        setSelected({ kind: 'port', record: first })
-      }
-      notify(
-        `已载入 ${countryCode} 港口 ${records.length} 处（点击“清除筛选”恢复全球视口）`,
-        'emerald',
-      )
     },
     [focusCoordinate, notify],
   )
 
   const handleReviewRisk = useCallback(
     async (indicator: RiskIndicator, status: RiskReviewStatus) => {
-      const ok = await updateRiskReview(indicator.indicator_id, {
-        rule_id: indicator.rule_id,
-        review_status: status,
-        reviewed_by: 'analyst',
-      })
-      if (ok) {
-        const refreshed = await loadRiskIndicators()
-        if (refreshed) setRiskData(refreshed)
-        notify(`已更新复核状态：${status}`, 'emerald')
+      reviewAbortRef.current?.abort()
+      const controller = new AbortController()
+      reviewAbortRef.current = controller
+      setRiskActionError(null)
+      try {
+        const result = await updateRiskReview(
+          indicator.indicator_id,
+          {
+            rule_id: indicator.rule_id,
+            review_status: status,
+          },
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        if (result.ok) {
+          const refreshed = await loadRiskIndicators(controller.signal)
+          if (!controller.signal.aborted && refreshed) setRiskData(refreshed)
+          notify(`已更新复核状态：${status}`, 'emerald')
+        } else {
+          const msg = result.error ?? '更新风险复核状态失败'
+          setRiskActionError(msg)
+          notify(msg, 'coral')
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setRiskActionError('更新风险复核状态失败')
+        notify('更新风险复核状态失败', 'coral')
       }
     },
     [notify],
@@ -1225,10 +1540,15 @@ export function App() {
       max_longitude: number
       max_latitude: number
     }) => {
-      const created = await createGeofence(payload)
-      if (created) {
-        setGeofences((prev) => [created, ...prev])
-        notify(`已创建 PostGIS 电子围栏：${created.name}`, 'emerald')
+      setRiskActionError(null)
+      const result = await createGeofence(payload)
+      if (result.ok && result.data) {
+        setGeofences((prev) => [result.data!, ...prev])
+        notify(`已创建 PostGIS 电子围栏：${result.data.name}`, 'emerald')
+      } else {
+        const msg = result.error ?? '创建电子围栏失败'
+        setRiskActionError(msg)
+        notify(msg, 'coral')
       }
     },
     [notify],
@@ -1236,10 +1556,15 @@ export function App() {
 
   const handleDeleteGeofence = useCallback(
     async (id: string) => {
-      const ok = await deleteGeofence(id)
-      if (ok) {
+      setRiskActionError(null)
+      const result = await deleteGeofence(id)
+      if (result.ok) {
         setGeofences((prev) => prev.filter((item) => item.id !== id))
         notify('已删除电子围栏')
+      } else {
+        const msg = result.error ?? '删除电子围栏失败'
+        setRiskActionError(msg)
+        notify(msg, 'coral')
       }
     },
     [notify],
@@ -1247,19 +1572,42 @@ export function App() {
 
   const handleGenerateBrief = useCallback(
     async (presetId: string, topic: 'overview' | 'ports' | 'seismic' | 'history' | 'risk') => {
+      briefAbortRef.current?.abort()
+      const controller = new AbortController()
+      briefAbortRef.current = controller
       setIntelLoading(true)
+      setIntelActionError(null)
       try {
-        const brief = await requestIntelligenceBrief({ preset_id: presetId, topic })
-        setIntelBrief(brief)
+        const result = await requestIntelligenceBrief(
+          { preset_id: presetId, topic },
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        if (result.ok && result.data) {
+          setIntelBrief(result.data)
+        } else {
+          const msg = result.error ?? '生成证据简报失败（DATA UNAVAILABLE）'
+          setIntelActionError(msg)
+          notify(msg, 'coral')
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!controller.signal.aborted) {
+          setIntelActionError('生成证据简报请求失败')
+          notify('生成证据简报请求失败', 'coral')
+        }
       } finally {
-        setIntelLoading(false)
+        if (!controller.signal.aborted) setIntelLoading(false)
       }
     },
-    [],
+    [notify],
   )
 
   // Derived HUD metrics (strictly computed from real API responses; null -> '—')
-  const sourcesList = platform.kind === 'ready' ? platform.status.catalog.sources : []
+  const sourcesList = useMemo(
+    () => (platform.kind === 'ready' ? platform.status.catalog.sources : []),
+    [platform],
+  )
   const availableSourcesCount = sourcesList.filter((s) => s.has_usable_data).length
   const sourceAvailPct =
     sourcesList.length > 0 ? (availableSourcesCount / sourcesList.length) * 100 : null
@@ -1298,6 +1646,15 @@ export function App() {
     [weatherStations],
   )
 
+  const earthquakeSourceState: SourceState = useMemo(() => {
+    const usgs = sourcesList.find((s) => s.slug === 'usgs-earthquakes')
+    if (usgs) return usgs.state
+    if (spatial?.earthquakes.kind === 'ready' && spatial.earthquakes.records[0]) {
+      return spatial.earthquakes.records[0].provenance.source_state
+    }
+    return 'OFFLINE'
+  }, [sourcesList, spatial])
+
   const donutSegments = useMemo(() => {
     const portCount =
       portSummary?.total_ports ?? (spatial?.ports.kind === 'ready' ? spatial.ports.total : 0)
@@ -1324,7 +1681,12 @@ export function App() {
         value: histCount,
         color: '#f59e0b',
         stateLabel: historySummary?.provenance.source_state ?? 'OFFLINE',
-        detail: histCount > 0 ? `${histCount.toLocaleString()} 条` : 'OFFLINE',
+        detail:
+          historySummary?.coverage_status === 'NO COVERAGE'
+            ? 'NO COVERAGE'
+            : histCount > 0
+              ? `${histCount.toLocaleString()} 条`
+              : 'OFFLINE',
         onClick: () => {
           focusCoordinate(-90.0, 29.0, '美湾历史 AIS', 2.15)
           setActiveView('history')
@@ -1335,7 +1697,7 @@ export function App() {
         label: 'USGS 地震',
         value: eqCount,
         color: '#f43f5e',
-        stateLabel: spatial?.earthquakes.kind === 'ready' ? 'LIVE' : 'OFFLINE',
+        stateLabel: spatial?.earthquakes.kind === 'ready' ? earthquakeSourceState : 'OFFLINE',
         detail: spatial?.earthquakes.kind === 'ready' ? `${eqCount} 次` : 'OFFLINE',
         onClick: () => {
           setEarthquakesVisible(true)
@@ -1353,7 +1715,7 @@ export function App() {
         label: '实时 AIS',
         value: liveCount,
         color: '#34d399',
-        stateLabel: liveAisUsable ? (liveAis.status?.source_state ?? 'LIVE') : 'OFFLINE',
+        stateLabel: liveAisUsable ? (liveAis.status?.source_state ?? 'OFFLINE') : 'OFFLINE',
         detail: liveAisUsable ? `${liveCount} 艘` : 'OFFLINE',
         onClick: () => {
           setVesselsVisible(true)
@@ -1366,6 +1728,7 @@ export function App() {
     portSummary,
     spatial,
     historySummary,
+    earthquakeSourceState,
     liveAisUsable,
     liveVesselsList.length,
     liveAis.status,
@@ -1384,17 +1747,21 @@ export function App() {
           unit: 'kt',
           color: '#2dd4bf',
           label: `MODEL DATA · 选中点 24h 实时风速 (${pointWeather.requested_latitude.toFixed(1)}°, ${pointWeather.requested_longitude.toFixed(1)}°)`,
-          points: pointWeather.hours.slice(0, 12).map((h) => ({
-            label: formatHourMin(h.valid_at),
-            value: Number((h.wind_speed_kn ?? 0).toFixed(1)),
-            secondary: h.wave_height_m !== null ? `浪 ${h.wave_height_m.toFixed(2)}m` : '内陆风场',
-          })),
+          points: pointWeather.hours
+            .slice(0, 12)
+            .filter((h): h is typeof h & { wind_speed_kn: number } => h.wind_speed_kn !== null)
+            .map((h) => ({
+              label: formatHourMin(h.valid_at),
+              value: Number(h.wind_speed_kn.toFixed(1)),
+              secondary:
+                h.wave_height_m !== null ? `浪 ${h.wave_height_m.toFixed(2)}m` : '内陆风场',
+            })),
         }
       }
       if (weatherStations.length > 0) {
         const sorted = [...weatherStations]
-          .filter((s) => s.wind_speed_kn !== null)
-          .sort((a, b) => (b.wind_speed_kn ?? 0) - (a.wind_speed_kn ?? 0))
+          .filter((s): s is typeof s & { wind_speed_kn: number } => s.wind_speed_kn !== null)
+          .sort((a, b) => b.wind_speed_kn - a.wind_speed_kn)
           .slice(0, 10)
         return {
           unit: 'kt',
@@ -1402,7 +1769,7 @@ export function App() {
           label: 'MODEL DATA · Open-Meteo 全球主要航道风速分布',
           points: sorted.map((s) => ({
             label: s.name.slice(0, 4),
-            value: Number((s.wind_speed_kn ?? 0).toFixed(1)),
+            value: Number(s.wind_speed_kn.toFixed(1)),
             secondary: s.wave_height_m !== null ? `浪 ${s.wave_height_m.toFixed(1)}m` : s.region,
           })),
         }
@@ -1412,10 +1779,13 @@ export function App() {
           unit: 'm',
           color: '#2dd4bf',
           label: 'MODEL DATA · Open-Meteo 有效波高',
-          points: marine.records.slice(0, 12).map((r) => ({
-            label: formatHourMin(r.valid_at),
-            value: r.wave_height_m ?? 0,
-          })),
+          points: marine.records
+            .slice(0, 12)
+            .filter((r): r is typeof r & { wave_height_m: number } => r.wave_height_m !== null)
+            .map((r) => ({
+              label: formatHourMin(r.valid_at),
+              value: r.wave_height_m,
+            })),
         }
       }
     }
@@ -1432,12 +1802,12 @@ export function App() {
       }
     }
     const quakePoints = [...earthquakes]
-      .filter((e) => e.magnitude !== null)
+      .filter((e): e is typeof e & { magnitude: number } => e.magnitude !== null)
       .slice(0, 14)
       .reverse()
       .map((e) => ({
         label: formatHourMin(e.event_time),
-        value: Number((e.magnitude ?? 0).toFixed(1)),
+        value: Number(e.magnitude.toFixed(1)),
         secondary: e.place ?? e.event_id,
       }))
     return {
@@ -1486,6 +1856,8 @@ export function App() {
       setSpatialMode('3d')
       setTourActive(false)
       setMeasureMode(false)
+      setMeasureOrigin(null)
+      setHighlightedPass(null)
       if (sceneId === 'tiangong') {
         setEarthMode('satellite')
         setSatellitesVisible(true)
@@ -1601,6 +1973,7 @@ export function App() {
         contentLabel: 'MODEL DATA',
         countText: satellitesData ? `${satellitesData.total_satellites} 颗航天器` : 'OFFLINE',
         cacheAgeSec: satellitesData?.cache_age_seconds ?? null,
+        retrievedAt: satellitesData?.retrieved_at ?? null,
         coverage: '全球 LEO 空间站（天宫/ISS）与海洋气象极轨星',
       },
       {
@@ -1613,6 +1986,7 @@ export function App() {
           ? `${auroraData.storm_scale} · ${auroraData.total_points} 网格`
           : 'OFFLINE',
         cacheAgeSec: auroraData?.cache_age_seconds ?? null,
+        retrievedAt: auroraData?.retrieved_at ?? null,
         coverage: '南北极高纬极光椭圆带与 1 分钟地磁估算',
       },
       {
@@ -1625,6 +1999,7 @@ export function App() {
           ? `${buoysData.returned_stations} / ${buoysData.total_catalog_stations} 浮标`
           : 'OFFLINE',
         cacheAgeSec: buoysData?.cache_age_seconds ?? null,
+        retrievedAt: buoysData?.retrieved_at ?? null,
         coverage: '太平洋、大西洋、墨西哥湾、印度洋与极区实测浮标',
       },
       {
@@ -1637,6 +2012,7 @@ export function App() {
           ? `${eonetData.total_events} 起（冰山 ${eonetData.iceberg_count} / 火山 ${eonetData.volcano_count}）`
           : 'OFFLINE',
         cacheAgeSec: eonetData?.cache_age_seconds ?? null,
+        retrievedAt: eonetData?.retrieved_at ?? null,
         coverage: '全球活跃海冰/冰山、火山、风暴与大型林火',
       },
       {
@@ -1649,6 +2025,7 @@ export function App() {
           ? `${fintrafficData.total_live_vessels} 艘实船 · ${fintrafficData.total_port_calls} 靠港`
           : 'OFFLINE',
         cacheAgeSec: fintrafficData?.cache_age_seconds ?? null,
+        retrievedAt: fintrafficData?.retrieved_at ?? null,
         coverage: '芬兰水域、芬兰湾与波罗的海官方接收网（区外 NO COVERAGE）',
       },
       {
@@ -1659,6 +2036,7 @@ export function App() {
         contentLabel: 'DERIVED',
         countText: voyagesData ? `${voyagesData.total_voyages} 条实船航次` : 'OFFLINE',
         cacheAgeSec: voyagesData?.cache_age_seconds ?? null,
+        retrievedAt: voyagesData?.generated_at ?? null,
         coverage: '北欧至西欧/北海跨海挂靠港口链',
       },
       {
@@ -1671,6 +2049,7 @@ export function App() {
           ? `${cablesData.returned_cables} / ${cablesData.total_catalog_cables} 条海缆`
           : 'OFFLINE',
         cacheAgeSec: cablesData?.cache_age_seconds ?? null,
+        retrievedAt: cablesData?.retrieved_at ?? null,
         coverage: '全球主要跨洋通信海底光缆抽稀干线',
       },
       {
@@ -1683,6 +2062,7 @@ export function App() {
           ? `${flightsData.total_aircraft} 架在飞 · ${flightsData.routed_count} 条航线弧`
           : 'OFFLINE',
         cacheAgeSec: flightsData?.cache_age_seconds ?? null,
+        retrievedAt: flightsData?.retrieved_at ?? null,
         coverage: '全球 9 大国际枢纽空域 250 海里半径（区外 NO COVERAGE）',
       },
       {
@@ -1695,6 +2075,7 @@ export function App() {
           ? `${hazardsData.total_events} 起预警（台风 ${hazardsData.cyclone_count}）`
           : 'OFFLINE',
         cacheAgeSec: hazardsData?.cache_age_seconds ?? null,
+        retrievedAt: hazardsData?.retrieved_at ?? null,
         coverage: '全球活跃热带气旋、洪水、火山与海啸预警',
       },
       {
@@ -1705,6 +2086,7 @@ export function App() {
         contentLabel: 'MODEL DATA',
         countText: globalGrid ? `${globalGrid.cells.length} 全球网格点` : 'OFFLINE',
         cacheAgeSec: globalGrid?.cache_age_seconds ?? null,
+        retrievedAt: globalGrid?.retrieved_at ?? null,
         coverage: '全球 360° 气温、风场、表层洋流与有效波高数值网格',
       },
     ],
@@ -1783,40 +2165,86 @@ export function App() {
               <Search size={13} aria-hidden="true" />
               <input
                 type="search"
+                role="combobox"
+                aria-expanded={searchOpen && searchTerm.trim().length >= 2}
+                aria-controls="global-port-search-listbox"
+                aria-autocomplete="list"
                 placeholder="搜全球港口（上海 / 新加坡 / CNSHA）…"
                 value={searchTerm}
-                onFocus={() => setSearchOpen(true)}
-                onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
+                onFocus={() => {
+                  if (searchBlurTimerRef.current !== null) {
+                    window.clearTimeout(searchBlurTimerRef.current)
+                    searchBlurTimerRef.current = null
+                  }
+                  setSearchOpen(true)
+                }}
+                onBlur={() => {
+                  searchBlurTimerRef.current = window.setTimeout(() => {
+                    searchBlurTimerRef.current = null
+                    setSearchOpen(false)
+                  }, 180)
+                }}
                 onChange={(e) => {
                   const val = e.target.value
                   setSearchTerm(val)
-                  if (val.trim().length < 2) setGlobalSearchResults([])
+                  setSearchActiveIdx(-1)
+                  if (val.trim().length < 2) {
+                    setGlobalSearchResults([])
+                    setGlobalSearchQuery('')
+                    setGlobalSearchStatus('idle')
+                  }
                   setSearchOpen(true)
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && globalSearchResults[0]) {
-                    selectMapItem({ kind: 'port', record: globalSearchResults[0] })
+                  const freshResults =
+                    globalSearchQuery === searchTerm.trim() ? globalSearchResults : []
+                  if (e.key === 'ArrowDown' && freshResults.length > 0) {
+                    e.preventDefault()
+                    setSearchActiveIdx((idx) => (idx + 1) % freshResults.length)
+                  } else if (e.key === 'ArrowUp' && freshResults.length > 0) {
+                    e.preventDefault()
+                    setSearchActiveIdx((idx) => (idx <= 0 ? freshResults.length - 1 : idx - 1))
+                  } else if (e.key === 'Escape') {
                     setSearchOpen(false)
+                  } else if (e.key === 'Enter' && freshResults.length > 0) {
+                    const target = freshResults[searchActiveIdx >= 0 ? searchActiveIdx : 0]
+                    if (target) {
+                      selectMapItem({ kind: 'port', record: target })
+                      setSearchOpen(false)
+                    }
                   }
                 }}
               />
             </label>
             {searchOpen && searchTerm.trim().length >= 2 && (
-              <div className="search-dropdown" role="listbox" aria-label="港口全库检索结果">
+              <div
+                id="global-port-search-listbox"
+                className="search-dropdown"
+                role="listbox"
+                aria-label="港口全库检索结果"
+              >
                 <div className="search-dropdown-head">
                   <span>全库 UN/LOCODE 匹配 ({globalSearchResults.length})</span>
                   <span>点击直飞定位</span>
                 </div>
-                {globalSearchResults.length === 0 ? (
+                {globalSearchStatus === 'loading' ? (
+                  <p className="record-state">正在检索 UN/LOCODE 港口库…</p>
+                ) : globalSearchStatus === 'unavailable' ? (
+                  <p className="record-state is-unavailable">
+                    DATA UNAVAILABLE · 港口搜索服务暂不可达
+                  </p>
+                ) : globalSearchResults.length === 0 ? (
                   <p className="record-state">未匹配到带坐标的公开港口</p>
                 ) : (
-                  globalSearchResults.map((port) => (
+                  globalSearchResults.map((port, idx) => (
                     <button
                       key={port.id}
                       type="button"
-                      className="search-option"
-                      onMouseDown={(event) => {
-                        event.preventDefault()
+                      role="option"
+                      aria-selected={idx === searchActiveIdx}
+                      className={`search-option ${idx === searchActiveIdx ? 'is-focused' : ''}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
                         selectMapItem({ kind: 'port', record: port })
                         setSearchOpen(false)
                       }}
@@ -1917,302 +2345,315 @@ export function App() {
               {actionToast.text}
             </div>
           )}
-          <Suspense
-            fallback={
-              <div className="spatial-loading-fallback">
-                <span>正在加载空间渲染引擎…</span>
-              </div>
-            }
+          <ErrorBoundary
+            title="空间渲染视图加载异常"
+            description="三维 WebGL 或二维海图模块发生异常，可立即切换至 2D 海图视图继续使用所有态势分析功能。"
+            fallbackActionLabel={spatialMode === '3d' ? '切换到 2D 地图' : '重试加载地图'}
+            onFallbackAction={() => {
+              if (spatialMode === '3d') fallBackTo2d()
+            }}
           >
-            {spatialMode === '3d' ? (
-              <GlobeWorkspace
-                ports={filteredPorts}
-                earthquakes={filteredEarthquakes}
-                weatherStations={weatherStations}
-                globalGrid={globalGrid}
-                earthMode={earthMode}
-                onEarthModeChange={(mode) => {
-                  setEarthMode(mode)
-                  const messages: Record<EarthLayerMode, { text: string; tone: ToastTone }> = {
-                    satellite: {
-                      text: '卫星地球：NASA Blue Marble + Natural Earth 50m 全球立体浮雕',
-                      tone: 'default',
-                    },
-                    terrain: {
-                      text: '全球地形：Natural Earth 1:50m 360° 陆地海拔与海底海沟/中脊测深图',
-                      tone: 'emerald',
-                    },
-                    temperature: {
-                      text: '全球温度：Open-Meteo 162 点实时全球气温热力场 (MODEL DATA · 点击查 24h)',
-                      tone: 'coral',
-                    },
-                    wind: {
-                      text: '全球气象：Open-Meteo 实时全球风速、云量与 162 点风向矢量 (MODEL DATA)',
-                      tone: 'teal',
-                    },
-                    currents: {
-                      text: '全球洋流：Open-Meteo Marine 全球表层洋流流速、流向与有效波高 (MODEL DATA)',
-                      tone: 'teal',
-                    },
-                  }
-                  const info = messages[mode]
-                  if (mode === 'temperature' || mode === 'wind' || mode === 'currents') {
-                    setTrendTab('weather')
-                  }
-                  notify(info.text, info.tone)
-                }}
-                portsVisible={portsVisible}
-                earthquakesVisible={earthquakesVisible}
-                weatherVisible={weatherVisible}
-                vesselsVisible={vesselsVisible}
-                inspectMarine={inspectMarine}
-                onBoundsChange={setBounds}
-                onSelection={selectMapItem}
-                onVesselSelection={selectLiveAisPosition}
-                onUnavailable={fallBackTo2d}
-                onTogglePorts={() => {
-                  const next = !portsVisible
-                  setPortsVisible(next)
-                  notify(
-                    next ? `港口图层已开启 (${filteredPorts.length} 视口点位)` : '港口图层已隐藏',
-                  )
-                }}
-                onToggleEarthquakes={() => {
-                  const next = !earthquakesVisible
-                  setEarthquakesVisible(next)
-                  if (next && earthquakes.length === 0) {
+            <Suspense
+              fallback={
+                <div className="spatial-loading-fallback">
+                  <span>正在加载空间渲染引擎…</span>
+                </div>
+              }
+            >
+              {spatialMode === '3d' ? (
+                <GlobeWorkspace
+                  ports={filteredPorts}
+                  earthquakes={filteredEarthquakes}
+                  weatherStations={weatherStations}
+                  globalGrid={globalGrid}
+                  earthMode={earthMode}
+                  onEarthModeChange={(mode) => {
+                    setEarthMode(mode)
+                    const messages: Record<EarthLayerMode, { text: string; tone: ToastTone }> = {
+                      satellite: {
+                        text: '卫星地球：NASA Blue Marble + Natural Earth 50m 全球立体浮雕',
+                        tone: 'default',
+                      },
+                      terrain: {
+                        text: '全球地形：Natural Earth 1:50m 360° 陆地海拔与海底海沟/中脊测深图',
+                        tone: 'emerald',
+                      },
+                      temperature: {
+                        text: '全球温度：Open-Meteo 162 点实时全球气温热力场 (MODEL DATA · 点击查 24h)',
+                        tone: 'coral',
+                      },
+                      wind: {
+                        text: '全球气象：Open-Meteo 实时全球风速、云量与 162 点风向矢量 (MODEL DATA)',
+                        tone: 'teal',
+                      },
+                      currents: {
+                        text: '全球洋流：Open-Meteo Marine 全球表层洋流流速、流向与有效波高 (MODEL DATA)',
+                        tone: 'teal',
+                      },
+                    }
+                    const info = messages[mode]
+                    if (mode === 'temperature' || mode === 'wind' || mode === 'currents') {
+                      setTrendTab('weather')
+                    }
+                    notify(info.text, info.tone)
+                  }}
+                  portsVisible={portsVisible}
+                  earthquakesVisible={earthquakesVisible}
+                  weatherVisible={weatherVisible}
+                  vesselsVisible={vesselsVisible}
+                  inspectMarine={inspectMarine}
+                  onBoundsChange={setBounds}
+                  onSelection={selectMapItem}
+                  onVesselSelection={selectLiveAisPosition}
+                  onUnavailable={fallBackTo2d}
+                  onTogglePorts={() => {
+                    const next = !portsVisible
+                    setPortsVisible(next)
                     notify(
-                      'USGS 地震图层已开启；点击右上角“同步官源”可立即拉取最新 24h 地震',
-                      'coral',
+                      next ? `港口图层已开启 (${filteredPorts.length} 视口点位)` : '港口图层已隐藏',
                     )
-                  } else {
+                  }}
+                  onToggleEarthquakes={() => {
+                    const next = !earthquakesVisible
+                    setEarthquakesVisible(next)
+                    if (next && earthquakes.length === 0) {
+                      notify(
+                        'USGS 地震图层已开启；点击右上角“同步官源”可立即拉取最新 24h 地震',
+                        'coral',
+                      )
+                    } else {
+                      notify(
+                        next
+                          ? `USGS 地震图层已开启 (${earthquakes.length} 条真实记录)`
+                          : '地震图层已隐藏',
+                        next ? 'coral' : 'default',
+                      )
+                    }
+                  }}
+                  onToggleWeather={() => {
+                    const next = !weatherVisible
+                    setWeatherVisible(next)
+                    setInspectMarine(next)
+                    if (next) setTrendTab('weather')
                     notify(
                       next
-                        ? `USGS 地震图层已开启 (${earthquakes.length} 条真实记录)`
-                        : '地震图层已隐藏',
+                        ? `全球气象风场矢量已开启 (${weatherStations.length} 航道 · 点击任意海域查 24h 风浪)`
+                        : '气象风场矢量与点查已关闭',
+                      next ? 'teal' : 'default',
+                    )
+                  }}
+                  onToggleVessels={() => {
+                    const next = !vesselsVisible
+                    setVesselsVisible(next)
+                    if (next) focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.08)
+                    notify(
+                      next
+                        ? `芬兰湾实时船舶图层已开启 (${liveVesselsList.length} 艘 · 已飞掠定位)`
+                        : '实时船舶图层已隐藏',
+                      next ? 'emerald' : 'default',
+                    )
+                  }}
+                  onToggleTracksNotice={(visible) => {
+                    if (visible) {
+                      focusCoordinate(-90.0, 29.0, '美湾历史航迹', 2.2)
+                      notify('已开启美湾历史 AIS 航迹并飞掠定位', 'default')
+                    } else {
+                      notify('已隐藏历史航迹与覆盖框')
+                    }
+                  }}
+                  minimalMode={minimalMode}
+                  onToggleMinimalMode={() => {
+                    const next = !minimalMode
+                    setMinimalMode(next)
+                    notify(
+                      next ? '已进入极简沉浸地球模式（再点“极简”恢复）' : '已恢复双侧态势仪表栏',
+                    )
+                  }}
+                  historyTracks={historyTracks?.tracks ?? []}
+                  liveVessels={liveAisUsable ? liveVesselsList : []}
+                  flights={flightsData?.flights ?? []}
+                  flightsVisible={flightsVisible}
+                  onToggleFlights={() => {
+                    const next = !flightsVisible
+                    setFlightsVisible(next)
+                    notify(
+                      next
+                        ? `独立实时航班图层已开启 (${flightsData?.total_aircraft ?? 0} 架 · ${flightsData?.routed_count ?? 0} 条实测航线弧)`
+                        : '实时航班图层已隐藏',
+                    )
+                  }}
+                  onFlightSelection={selectLiveFlight}
+                  hazards={hazardsData?.events ?? []}
+                  hazardsVisible={hazardsVisible}
+                  onToggleHazards={() => {
+                    const next = !hazardsVisible
+                    setHazardsVisible(next)
+                    notify(
+                      next
+                        ? `GDACS 全球台风与灾情预警已开启 (${hazardsData?.total_events ?? 0} 起)`
+                        : 'GDACS 灾情预警已隐藏',
                       next ? 'coral' : 'default',
                     )
-                  }
-                }}
-                onToggleWeather={() => {
-                  const next = !weatherVisible
-                  setWeatherVisible(next)
-                  setInspectMarine(next)
-                  if (next) setTrendTab('weather')
-                  notify(
-                    next
-                      ? `全球气象风场矢量已开启 (${weatherStations.length} 航道 · 点击任意海域查 24h 风浪)`
-                      : '气象风场矢量与点查已关闭',
-                    next ? 'teal' : 'default',
-                  )
-                }}
-                onToggleVessels={() => {
-                  const next = !vesselsVisible
-                  setVesselsVisible(next)
-                  if (next) focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.08)
-                  notify(
-                    next
-                      ? `芬兰湾实时船舶图层已开启 (${liveVesselsList.length} 艘 · 已飞掠定位)`
-                      : '实时船舶图层已隐藏',
-                    next ? 'emerald' : 'default',
-                  )
-                }}
-                onToggleTracksNotice={(visible) => {
-                  if (visible) {
-                    focusCoordinate(-90.0, 29.0, '美湾历史航迹', 2.2)
-                    notify('已开启美湾历史 AIS 航迹并飞掠定位', 'default')
-                  } else {
-                    notify('已隐藏历史航迹与覆盖框')
-                  }
-                }}
-                minimalMode={minimalMode}
-                onToggleMinimalMode={() => {
-                  const next = !minimalMode
-                  setMinimalMode(next)
-                  notify(next ? '已进入极简沉浸地球模式（再点“极简”恢复）' : '已恢复双侧态势仪表栏')
-                }}
-                historyTracks={historyTracks?.tracks ?? []}
-                liveVessels={liveAisUsable ? liveVesselsList : []}
-                flights={flightsData?.flights ?? []}
-                flightsVisible={flightsVisible}
-                onToggleFlights={() => {
-                  const next = !flightsVisible
-                  setFlightsVisible(next)
-                  notify(
-                    next
-                      ? `独立实时航班图层已开启 (${flightsData?.total_aircraft ?? 0} 架 · ${flightsData?.routed_count ?? 0} 条实测航线弧)`
-                      : '实时航班图层已隐藏',
-                  )
-                }}
-                onFlightSelection={selectLiveFlight}
-                hazards={hazardsData?.events ?? []}
-                hazardsVisible={hazardsVisible}
-                onToggleHazards={() => {
-                  const next = !hazardsVisible
-                  setHazardsVisible(next)
-                  notify(
-                    next
-                      ? `GDACS 全球台风与灾情预警已开启 (${hazardsData?.total_events ?? 0} 起)`
-                      : 'GDACS 灾情预警已隐藏',
-                    next ? 'coral' : 'default',
-                  )
-                }}
-                onHazardSelection={selectGdacsHazard}
-                fintrafficVessels={fintrafficData?.vessels ?? []}
-                onFintrafficVesselSelection={selectFintrafficVessel}
-                corridors={corridorsData?.corridors ?? []}
-                corridorsVisible={corridorsVisible}
-                onToggleCorridors={() => {
-                  const next = !corridorsVisible
-                  setCorridorsVisible(next)
-                  notify(
-                    next
-                      ? `全球参考海运核心航道已开启 (${corridorsData?.total_corridors ?? 0} 条)`
-                      : '海运核心航道已隐藏',
-                    next ? 'teal' : 'default',
-                  )
-                }}
-                onCorridorSelection={selectMaritimeCorridor}
-                satellites={satellitesData?.satellites ?? []}
-                satellitesVisible={satellitesVisible}
-                onToggleSatellites={() => {
-                  const next = !satellitesVisible
-                  setSatellitesVisible(next)
-                  notify(
-                    next
-                      ? `在轨卫星与空间站图层已开启 (${satellitesData?.total_satellites ?? 0} 颗 · CelesTrak NORAD)`
-                      : '在轨卫星图层已隐藏',
-                    next ? 'default' : 'default',
-                  )
-                }}
-                onSatelliteSelection={selectSatellite}
-                voyages={voyagesData?.voyages ?? []}
-                voyagesVisible={voyagesVisible}
-                onToggleVoyages={() => {
-                  const next = !voyagesVisible
-                  setVoyagesVisible(next)
-                  if (next) focusCoordinate(22.5, 59.5, '波罗的海实船航次', 2.1, false)
-                  notify(
-                    next
-                      ? `真实单船航次已开启 (${voyagesData?.total_voyages ?? 0} 条 Fintraffic 靠港链路)`
-                      : '真实单船航次已隐藏',
-                    next ? 'emerald' : 'default',
-                  )
-                }}
-                onVoyageSelection={selectRealVoyage}
-                cables={cablesData?.cables ?? []}
-                cablesVisible={cablesVisible}
-                onToggleCables={() => {
-                  const next = !cablesVisible
-                  setCablesVisible(next)
-                  notify(
-                    next
-                      ? `全球海底光缆网络已开启 (${cablesData?.returned_cables ?? 0} / ${cablesData?.total_catalog_cables ?? 0} 条 · TeleGeography)`
-                      : '全球海底光缆网络已隐藏',
-                    next ? 'coral' : 'default',
-                  )
-                }}
-                aurora={auroraData}
-                auroraVisible={auroraVisible}
-                onToggleAurora={() => {
-                  const next = !auroraVisible
-                  setAuroraVisible(next)
-                  if (next && auroraData) {
-                    setMultiSelection({ kind: 'aurora', aurora: auroraData })
-                    focusCoordinate(18, 70, '北极极光椭圆', 3.1, false)
-                  }
-                  notify(
-                    next
-                      ? `NOAA 实时南北极光椭圆已开启 (${auroraData?.storm_scale ?? 'MODEL DATA'})`
-                      : '南北极光椭圆已隐藏',
-                    next ? 'emerald' : 'default',
-                  )
-                }}
-                onAuroraInspect={inspectAurora}
-                eonetEvents={eonetData?.events ?? []}
-                eonetVisible={eonetVisible}
-                onToggleEonet={() => {
-                  const next = !eonetVisible
-                  setEonetVisible(next)
-                  notify(
-                    next
-                      ? `NASA EONET 自然异动已开启 (${eonetData?.total_events ?? 0} 起：冰山/火山/风暴/林火)`
-                      : 'NASA 自然异动图层已隐藏',
-                    next ? 'coral' : 'default',
-                  )
-                }}
-                onEonetSelection={selectEonetEvent}
-                buoys={buoysData?.buoys ?? []}
-                buoysVisible={buoysVisible}
-                onToggleBuoys={() => {
-                  const next = !buoysVisible
-                  setBuoysVisible(next)
-                  notify(
-                    next
-                      ? `NOAA NDBC 实体物理海洋浮标已开启 (${buoysData?.returned_stations ?? 0} 座实测站)`
-                      : 'NOAA 实体浮标图层已隐藏',
-                    next ? 'emerald' : 'default',
-                  )
-                }}
-                onBuoySelection={selectNdbcBuoy}
-                measureMode={measureMode}
-                onToggleMeasureMode={() => {
-                  const next = !measureMode
-                  setMeasureMode(next)
-                  if (next) {
-                    setMeasureOrigin(null)
-                    setRoutePlan(null)
-                    setTourActive(false)
-                    notify('已开启三维两点航线测距模式：请依次点击起点与终点', 'teal')
-                  } else {
-                    notify('已退出航线测距模式')
-                  }
-                }}
-                measureOrigin={measureOrigin}
-                routePlan={routePlan}
-                onMeasurePoint={(pt) => void handleMeasurePoint(pt)}
-                highlightedPass={highlightedPass}
-                timeOffsetMinutes={timeOffsetMinutes}
-                onTimeOffsetChange={setTimeOffsetMinutes}
-                demoScenes={demoScenes}
-                onSelectDemoScene={handleSelectDemoScene}
-                tourActive={tourActive}
-                onToggleTour={() => {
-                  setTourActive((prev) => {
-                    const next = !prev
-                    if (!next) notify('已暂停全球自动巡航（可自由拖拽观察）', 'default')
-                    return next
-                  })
-                }}
-                onUserInteract={() => {
-                  setTourActive((prev) => (prev ? false : prev))
-                }}
-                cameraTarget={cameraTarget}
-                onFeedback={notify}
-              />
-            ) : (
-              <MapWorkspace
-                ports={filteredPorts}
-                earthquakes={filteredEarthquakes}
-                weatherStations={weatherStations}
-                portsVisible={portsVisible}
-                earthquakesVisible={earthquakesVisible}
-                weatherVisible={weatherVisible}
-                inspectMarine={inspectMarine}
-                onBoundsChange={setBounds}
-                onSelection={selectMapItem}
-                liveAis={{ state: liveAis, transportConnected: liveAisTransportConnected }}
-                onVesselSelection={selectLiveAisPosition}
-                selectedVesselMmsi={selectedLiveAisMmsi}
-                cameraTarget={cameraTarget}
-                historyTracks={historyTracks?.tracks ?? []}
-                corridorCells={historyCorridors?.cells ?? []}
-                geofences={geofences}
-                playbackIso={playbackIso}
-                showHistoryLayers={activeView === 'history' || activeView === 'risk'}
-              />
-            )}
-          </Suspense>
+                  }}
+                  onHazardSelection={selectGdacsHazard}
+                  fintrafficVessels={fintrafficData?.vessels ?? []}
+                  onFintrafficVesselSelection={selectFintrafficVessel}
+                  corridors={corridorsData?.corridors ?? []}
+                  corridorsVisible={corridorsVisible}
+                  onToggleCorridors={() => {
+                    const next = !corridorsVisible
+                    setCorridorsVisible(next)
+                    notify(
+                      next
+                        ? `全球参考海运核心航道已开启 (${corridorsData?.total_corridors ?? 0} 条)`
+                        : '海运核心航道已隐藏',
+                      next ? 'teal' : 'default',
+                    )
+                  }}
+                  onCorridorSelection={selectMaritimeCorridor}
+                  satellites={satellitesData?.satellites ?? []}
+                  satellitesVisible={satellitesVisible}
+                  onToggleSatellites={() => {
+                    const next = !satellitesVisible
+                    setSatellitesVisible(next)
+                    notify(
+                      next
+                        ? `在轨卫星与空间站图层已开启 (${satellitesData?.total_satellites ?? 0} 颗 · CelesTrak NORAD)`
+                        : '在轨卫星图层已隐藏',
+                      next ? 'default' : 'default',
+                    )
+                  }}
+                  onSatelliteSelection={selectSatellite}
+                  voyages={voyagesData?.voyages ?? []}
+                  voyagesVisible={voyagesVisible}
+                  onToggleVoyages={() => {
+                    const next = !voyagesVisible
+                    setVoyagesVisible(next)
+                    if (next) focusCoordinate(22.5, 59.5, '波罗的海实船航次', 2.1, false)
+                    notify(
+                      next
+                        ? `真实单船航次已开启 (${voyagesData?.total_voyages ?? 0} 条 Fintraffic 靠港链路)`
+                        : '真实单船航次已隐藏',
+                      next ? 'emerald' : 'default',
+                    )
+                  }}
+                  onVoyageSelection={selectRealVoyage}
+                  cables={cablesData?.cables ?? []}
+                  cablesVisible={cablesVisible}
+                  onToggleCables={() => {
+                    const next = !cablesVisible
+                    setCablesVisible(next)
+                    notify(
+                      next
+                        ? `全球海底光缆网络已开启 (${cablesData?.returned_cables ?? 0} / ${cablesData?.total_catalog_cables ?? 0} 条 · TeleGeography)`
+                        : '全球海底光缆网络已隐藏',
+                      next ? 'coral' : 'default',
+                    )
+                  }}
+                  aurora={auroraData}
+                  auroraVisible={auroraVisible}
+                  onToggleAurora={() => {
+                    const next = !auroraVisible
+                    setAuroraVisible(next)
+                    if (next && auroraData) {
+                      setMultiSelection({ kind: 'aurora', aurora: auroraData })
+                      focusCoordinate(18, 70, '北极极光椭圆', 3.1, false)
+                    }
+                    notify(
+                      next
+                        ? `NOAA 实时南北极光椭圆已开启 (${auroraData?.storm_scale ?? 'MODEL DATA'})`
+                        : '南北极光椭圆已隐藏',
+                      next ? 'emerald' : 'default',
+                    )
+                  }}
+                  onAuroraInspect={inspectAurora}
+                  eonetEvents={eonetData?.events ?? []}
+                  eonetVisible={eonetVisible}
+                  onToggleEonet={() => {
+                    const next = !eonetVisible
+                    setEonetVisible(next)
+                    notify(
+                      next
+                        ? `NASA EONET 自然异动已开启 (${eonetData?.total_events ?? 0} 起：冰山/火山/风暴/林火)`
+                        : 'NASA 自然异动图层已隐藏',
+                      next ? 'coral' : 'default',
+                    )
+                  }}
+                  onEonetSelection={selectEonetEvent}
+                  buoys={buoysData?.buoys ?? []}
+                  buoysVisible={buoysVisible}
+                  onToggleBuoys={() => {
+                    const next = !buoysVisible
+                    setBuoysVisible(next)
+                    notify(
+                      next
+                        ? `NOAA NDBC 实体物理海洋浮标已开启 (${buoysData?.returned_stations ?? 0} 座实测站)`
+                        : 'NOAA 实体浮标图层已隐藏',
+                      next ? 'emerald' : 'default',
+                    )
+                  }}
+                  onBuoySelection={selectNdbcBuoy}
+                  measureMode={measureMode}
+                  onToggleMeasureMode={() => {
+                    const next = !measureMode
+                    setMeasureMode(next)
+                    if (next) {
+                      setMeasureOrigin(null)
+                      setRoutePlan(null)
+                      setTourActive(false)
+                      notify('已开启三维两点航线测距模式：请依次点击起点与终点', 'teal')
+                    } else {
+                      setMeasureOrigin(null)
+                      notify('已退出航线测距模式')
+                    }
+                  }}
+                  measureOrigin={measureOrigin}
+                  routePlan={routePlan}
+                  onMeasurePoint={(pt) => void handleMeasurePoint(pt)}
+                  highlightedPass={highlightedPass}
+                  timeOffsetMinutes={timeOffsetMinutes}
+                  onTimeOffsetChange={setTimeOffsetMinutes}
+                  demoScenes={demoScenes}
+                  onSelectDemoScene={handleSelectDemoScene}
+                  tourActive={tourActive}
+                  onToggleTour={() => {
+                    setTourActive((prev) => {
+                      const next = !prev
+                      if (!next) notify('已暂停全球自动巡航（可自由拖拽观察）', 'default')
+                      return next
+                    })
+                  }}
+                  onUserInteract={() => {
+                    setTourActive((prev) => (prev ? false : prev))
+                  }}
+                  cameraTarget={cameraTarget}
+                  onFeedback={notify}
+                />
+              ) : (
+                <MapWorkspace
+                  ports={filteredPorts}
+                  earthquakes={filteredEarthquakes}
+                  weatherStations={weatherStations}
+                  portsVisible={portsVisible}
+                  earthquakesVisible={earthquakesVisible}
+                  weatherVisible={weatherVisible}
+                  vesselsVisible={vesselsVisible}
+                  inspectMarine={inspectMarine}
+                  onBoundsChange={setBounds}
+                  onSelection={selectMapItem}
+                  liveAis={{ state: liveAis, transportConnected: liveAisTransportConnected }}
+                  onVesselSelection={selectLiveAisPosition}
+                  selectedVesselMmsi={selectedLiveAisMmsi}
+                  cameraTarget={cameraTarget}
+                  historyTracks={historyTracks?.tracks ?? []}
+                  corridorCells={historyCorridors?.cells ?? []}
+                  geofences={geofences}
+                  playbackIso={playbackIso}
+                  showHistoryLayers={activeView === 'history' || activeView === 'risk'}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         </section>
 
         {/* OVERVIEW COMMAND CENTER DUAL HUD RAILS */}
@@ -2365,6 +2806,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.satellites === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · CelesTrak 卫星星历服务暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步 CelesTrak NORAD 真实在轨卫星星历…</p>
                   )
@@ -2389,6 +2834,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.voyages === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · Fintraffic 实船航次暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步 Fintraffic 实船靠港与航次路径…</p>
                   )
@@ -2411,6 +2860,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.cables === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · TeleGeography 海缆源暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步 TeleGeography 全球海底光缆网络…</p>
                   )
@@ -2433,7 +2886,7 @@ export function App() {
                               ? `浪 ${buoy.wave_height_m.toFixed(1)}m`
                               : buoy.water_temp_c !== null
                                 ? `水 ${buoy.water_temp_c.toFixed(1)}°C`
-                                : 'LIVE'}
+                                : buoysData.source_state}
                           </span>
                           <small>
                             {buoy.wind_speed_kn !== null
@@ -2443,6 +2896,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.buoys === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · NOAA NDBC 浮标源暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步 NOAA NDBC 全球实体物理浮标…</p>
                   )
@@ -2471,6 +2928,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.eonet === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · NASA EONET 自然异动源暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步 NASA EONET 全球自然异动事件…</p>
                   )
@@ -2499,11 +2960,15 @@ export function App() {
                               : '—'}
                           </span>
                           <small>
-                            {fl.aircraft_type ?? HUB_NAME_ZH[fl.hub_name] ?? fl.hub_name}
+                            {fl.aircraft_type ?? AVIATION_HUB_NAME_ZH[fl.hub_name] ?? fl.hub_name}
                           </small>
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.flights === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · ADS-B 实时航班源暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在同步全球 9 枢纽真实 ADS-B 航班与航线…</p>
                   )
@@ -2530,6 +2995,10 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.corridors === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · 海运走廊数据暂不可达
+                    </p>
                   ) : (
                     <p className="record-state">正在加载全球参考海运走廊…</p>
                   )
@@ -2564,6 +3033,12 @@ export function App() {
                         </button>
                       ))}
                     </div>
+                  ) : feedStatuses.hazards === 'unavailable' ? (
+                    <p className="record-state is-unavailable">
+                      DATA UNAVAILABLE · GDACS 官方灾情预警源暂不可达
+                    </p>
+                  ) : feedStatuses.hazards === 'loading' ? (
+                    <p className="record-state">正在同步 GDACS 全球热带气旋与灾情预警…</p>
                   ) : (
                     <p className="record-state">当前无活跃 GDACS 热带气旋/海啸/洪水预警</p>
                   )
@@ -2772,6 +3247,7 @@ export function App() {
                 {multiSelection ? (
                   <MultiDomainInspector
                     selection={multiSelection}
+                    liveGlobalGrid={globalGrid}
                     onFocusCoordinate={(lon, lat, label, dist) =>
                       focusCoordinate(lon, lat, label, dist ?? 2.2)
                     }
@@ -2906,6 +3382,7 @@ export function App() {
           <RiskCenterDrawer
             riskData={riskData}
             geofences={geofences}
+            actionError={riskActionError}
             onReview={handleReviewRisk}
             onCreateGeofence={handleCreateGeofence}
             onDeleteGeofence={handleDeleteGeofence}
@@ -2918,6 +3395,7 @@ export function App() {
             presets={intelPresets}
             brief={intelBrief}
             loading={intelLoading}
+            actionError={intelActionError}
             onGenerate={handleGenerateBrief}
             onFocusCoordinate={(lon, lat, label) => focusCoordinate(lon, lat, label, 2.2)}
             onClose={() => setActiveView('overview')}
@@ -2953,7 +3431,7 @@ export function App() {
               <StateBadge
                 state={
                   liveAisUsable
-                    ? (liveAis.status?.source_state ?? 'LIVE')
+                    ? (liveAis.status?.source_state ?? 'OFFLINE')
                     : (fintrafficData?.source_state ?? 'OFFLINE')
                 }
               />
@@ -3022,7 +3500,9 @@ export function App() {
             <div className="module-card-head">
               <Activity size={15} className="kpi-ico is-coral" aria-hidden="true" />
               <strong>全球地震监测</strong>
-              <StateBadge state={spatial?.earthquakes.kind === 'ready' ? 'LIVE' : 'OFFLINE'} />
+              <StateBadge
+                state={spatial?.earthquakes.kind === 'ready' ? earthquakeSourceState : 'OFFLINE'}
+              />
             </div>
             <p>
               {strongestEarthquake
@@ -3163,14 +3643,16 @@ function SelectionInspector({
             </button>
           </div>
         )}
-        <a
-          className="provenance-link"
-          href={record.provenance.source_url}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {record.provenance.attribution_text}
-        </a>
+        {safeExternalUrl(record.provenance.source_url) && (
+          <a
+            className="provenance-link"
+            href={safeExternalUrl(record.provenance.source_url)!}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {record.provenance.attribution_text}
+          </a>
+        )}
       </div>
     )
   }
@@ -3219,23 +3701,27 @@ function SelectionInspector({
           >
             拉近查看震中
           </button>
-          <a
-            className="mini-action-btn"
-            href={record.detail_url ?? record.provenance.source_url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            USGS 官方震情 ↗
-          </a>
+          {safeExternalUrl(record.detail_url ?? record.provenance.source_url) && (
+            <a
+              className="mini-action-btn"
+              href={safeExternalUrl(record.detail_url ?? record.provenance.source_url)!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              USGS 官方震情 ↗
+            </a>
+          )}
         </div>
-        <a
-          className="provenance-link"
-          href={record.detail_url ?? record.provenance.source_url}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {record.provenance.attribution_text}
-        </a>
+        {safeExternalUrl(record.detail_url ?? record.provenance.source_url) && (
+          <a
+            className="provenance-link"
+            href={safeExternalUrl(record.detail_url ?? record.provenance.source_url)!}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {record.provenance.attribution_text}
+          </a>
+        )}
       </div>
     )
   }
@@ -3300,7 +3786,7 @@ function SelectionInspector({
           className="provenance-link"
           href="https://open-meteo.com/en/docs/marine-weather-api"
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
         >
           {weatherMeta?.attribution_text ??
             'Weather & marine model data by Open-Meteo.com (CC BY 4.0)'}
@@ -3328,6 +3814,9 @@ function SelectionInspector({
             {pointWeather.marine_coverage === 'NO COVERAGE' && (
               <span className="content-pill is-alert">海域 NO COVERAGE</span>
             )}
+            {pointWeather.marine_coverage === 'DATA UNAVAILABLE' && (
+              <span className="content-pill is-alert">海域 DATA UNAVAILABLE</span>
+            )}
           </div>
           <dl className="fact-list">
             <Fact label="有效时刻" value={formatUtc(firstHour.valid_at)} />
@@ -3342,7 +3831,9 @@ function SelectionInspector({
               value={
                 pointWeather.marine_coverage === 'NO COVERAGE'
                   ? 'NO COVERAGE (非海域格点)'
-                  : formatMeasure(firstHour.wave_height_m, 'm')
+                  : pointWeather.marine_coverage === 'DATA UNAVAILABLE'
+                    ? 'DATA UNAVAILABLE (海洋模型暂不可达)'
+                    : formatMeasure(firstHour.wave_height_m, 'm')
               }
             />
             <Fact

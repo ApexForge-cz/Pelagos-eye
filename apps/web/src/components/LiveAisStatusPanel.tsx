@@ -9,18 +9,18 @@ interface LiveAisStatusPanelProps {
   transportIssue?: string | null
 }
 
-const CONNECTION_LABELS: Record<string, string> = {
+const CONNECTION_LABELS: Record<LiveAisStatusEvent['connection_state'], string> = {
   CONNECTED: '已连接',
   CONNECTING: '连接中',
   RECONNECTING: '重连中',
   DISCONNECTED: '已断开',
 }
 
-const GAP_REASON_LABELS: Record<string, string> = {
+const GAP_REASON_LABELS: Record<LiveAisGapEvent['reason'], string> = {
   provider_disconnect: '上游数据流中断',
-  slow_consumer: '客户端消费过慢',
-  sequence_gap: '帧序列不连续',
-  buffer_overflow: '缓冲区溢出',
+  server_backpressure: '服务端背压缓冲溢出',
+  client_backpressure: '客户端消费背压过慢',
+  subscription_change: '上游订阅范围变更',
 }
 
 export function LiveAisStatusPanel({

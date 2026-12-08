@@ -68,10 +68,8 @@ export function buildRoutePlanGroup(
     return { group, pulse: null }
   }
 
-  const startGlow = createPinGlow('#34d399')
-  const endGlow = createPinGlow('#fbbf24')
-
-  const addPin = (lon: number, lat: number, hex: number, glow: CanvasTexture) => {
+  const addPin = (lon: number, lat: number, hex: number, glowHex: string) => {
+    const glow = createPinGlow(glowHex)
     const pos = lonLatToVec(lon, lat, EARTH_RADIUS * 1.022)
     const dot = new Mesh(
       new SphereGeometry(0.015, 12, 10),
@@ -89,7 +87,7 @@ export function buildRoutePlanGroup(
   }
 
   if (!plan && originDraft) {
-    addPin(originDraft.longitude, originDraft.latitude, 0x34d399, startGlow)
+    addPin(originDraft.longitude, originDraft.latitude, 0x34d399, '#34d399')
     return { group, pulse: null }
   }
 
@@ -97,8 +95,8 @@ export function buildRoutePlanGroup(
     return { group, pulse: null }
   }
 
-  addPin(plan.from_longitude, plan.from_latitude, 0x34d399, startGlow)
-  addPin(plan.to_longitude, plan.to_latitude, 0xfbbf24, endGlow)
+  addPin(plan.from_longitude, plan.from_latitude, 0x34d399, '#34d399')
+  addPin(plan.to_longitude, plan.to_latitude, 0xfbbf24, '#fbbf24')
 
   // Gently arch the great-circle route above sea surface for crisp 3D depth perception
   const pts: Vector3[] = plan.waypoints.map((wp, idx) => {

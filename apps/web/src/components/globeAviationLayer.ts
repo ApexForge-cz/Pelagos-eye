@@ -51,15 +51,26 @@ function buildGreatCircleArcPoints(
   const dot = Math.max(-1, Math.min(1, startUnit.dot(endUnit)))
   const omega = Math.acos(dot)
   const sinOmega = Math.sin(omega)
-  // Scale arch apex naturally with great-circle distance (intercontinental flights soar higher)
   const maxLift = Math.min(0.16, Math.max(0.032, omega * 0.085))
   const pts: Vector3[] = []
+  let orthoTangent: Vector3 | null = null
+  if (Math.PI - omega < 1e-4) {
+    const ref = Math.abs(startUnit.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+    orthoTangent = new Vector3().crossVectors(startUnit, ref).normalize()
+  }
 
   for (let i = 0; i <= segments; i += 1) {
     const t = i / segments
     let dir: Vector3
-    if (sinOmega < 1e-4) {
+    if (omega < 1e-4) {
       dir = startUnit.clone().lerp(endUnit, t).normalize()
+    } else if (orthoTangent) {
+      const angle = t * omega
+      dir = startUnit
+        .clone()
+        .multiplyScalar(Math.cos(angle))
+        .addScaledVector(orthoTangent, Math.sin(angle))
+        .normalize()
     } else {
       const w0 = Math.sin((1 - t) * omega) / sinOmega
       const w1 = Math.sin(t * omega) / sinOmega
@@ -102,25 +113,15 @@ export function buildAviationFlightsGroup(
   }
 
   const skyGlow = createFlightGlowTexture('#38bdf8')
-  const routeArcMat = new LineBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.42,
-    depthWrite: false,
-  })
-  const headingMat = new LineBasicMaterial({
-    color: 0x7dd3fc,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false,
-  })
-  const airportGeo = new SphereGeometry(0.0055, 8, 6)
-  const airportMat = new MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
   const aircraftGeo = new SphereGeometry(0.0068, 8, 6)
-  const aircraftRoutedMat = new MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false })
-  const aircraftUnroutedMat = new MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false })
-  const pulseGeo = new SphereGeometry(0.0055, 8, 6)
-  const pulseMat = new MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false })
+  let routeArcMat: LineBasicMaterial | null = null
+  let headingMat: LineBasicMaterial | null = null
+  let airportGeo: SphereGeometry | null = null
+  let airportMat: MeshBasicMaterial | null = null
+  let aircraftRoutedMat: MeshBasicMaterial | null = null
+  let aircraftUnroutedMat: MeshBasicMaterial | null = null
+  let pulseGeo: SphereGeometry | null = null
+  let pulseMat: MeshBasicMaterial | null = null
 
   const seenAirports = new Set<string>()
   let pulseIdx = 0
@@ -134,7 +135,15 @@ export function buildAviationFlightsGroup(
     marker.position.copy(acPos)
     marker.userData.flight = flight
 
-    const dot = new Mesh(aircraftGeo, flight.route ? aircraftRoutedMat : aircraftUnroutedMat)
+    let dotMat: MeshBasicMaterial
+    if (flight.route) {
+      aircraftRoutedMat ??= new MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false })
+      dotMat = aircraftRoutedMat
+    } else {
+      aircraftUnroutedMat ??= new MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false })
+      dotMat = aircraftUnroutedMat
+    }
+    const dot = new Mesh(aircraftGeo, dotMat)
     dot.userData.flight = flight
     marker.add(dot)
 
@@ -153,6 +162,12 @@ export function buildAviationFlightsGroup(
 
     // Real ADS-B heading vector tick
     if (flight.track_deg !== null) {
+      headingMat ??= new LineBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      })
       const normal = acPos.clone().normalize()
       const ref = Math.abs(normal.y) < 0.95 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
       const east = new Vector3().crossVectors(ref, normal).normalize()
@@ -171,6 +186,12 @@ export function buildAviationFlightsGroup(
 
     // Verified adsbdb.com origin -> destination 3D great-circle route arc (never fabricated)
     if (flight.route) {
+      routeArcMat ??= new LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      })
       const arcPts = buildGreatCircleArcPoints(
         flight.route.origin_longitude,
         flight.route.origin_latitude,
@@ -199,6 +220,8 @@ export function buildAviationFlightsGroup(
       for (const [key, lon, lat] of endpoints) {
         if (seenAirports.has(key)) continue
         seenAirports.add(key)
+        airportGeo ??= new SphereGeometry(0.0055, 8, 6)
+        airportMat ??= new MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
         const apDot = new Mesh(airportGeo, airportMat)
         apDot.position.copy(lonLatToVec(lon, lat, EARTH_RADIUS * 1.016))
         apDot.userData.flight = flight
@@ -206,6 +229,8 @@ export function buildAviationFlightsGroup(
       }
 
       if (pulses.length < 36) {
+        pulseGeo ??= new SphereGeometry(0.0055, 8, 6)
+        pulseMat ??= new MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false })
         const pulseDot = new Mesh(pulseGeo, pulseMat)
         pulseDot.position.copy(arcPts[0]!)
         pulseDot.userData.flight = flight

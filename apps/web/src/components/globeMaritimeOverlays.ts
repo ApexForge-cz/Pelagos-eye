@@ -68,12 +68,24 @@ function slerpOceanChain(
     const dot = Math.max(-1, Math.min(1, a.dot(b)))
     const omega = Math.acos(dot)
     const sinOmega = Math.sin(omega)
+    let orthoTangent: Vector3 | null = null
+    if (Math.PI - omega < 1e-4) {
+      const ref = Math.abs(a.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+      orthoTangent = new Vector3().crossVectors(a, ref).normalize()
+    }
     const startJ = i === 0 ? 0 : 1
     for (let j = startJ; j <= stepsPerLeg; j += 1) {
       const t = j / stepsPerLeg
       let dir: Vector3
-      if (sinOmega < 1e-4) {
+      if (omega < 1e-4) {
         dir = a.clone().lerp(b, t).normalize()
+      } else if (orthoTangent) {
+        const angle = t * omega
+        dir = a
+          .clone()
+          .multiplyScalar(Math.cos(angle))
+          .addScaledVector(orthoTangent, Math.sin(angle))
+          .normalize()
       } else {
         const w0 = Math.sin((1 - t) * omega) / sinOmega
         const w1 = Math.sin(t * omega) / sinOmega
@@ -123,8 +135,8 @@ export function buildMaritimeCorridorsGroup(
     return { group, pulses }
   }
 
-  const pulseGeo = new SphereGeometry(0.0058, 8, 6)
-  const pulseMat = new MeshBasicMaterial({ color: 0x5eead4, toneMapped: false })
+  let pulseGeo: SphereGeometry | null = null
+  let pulseMat: MeshBasicMaterial | null = null
 
   corridors.forEach((corridor, idx) => {
     if (corridor.waypoints.length < 2) return
@@ -141,6 +153,8 @@ export function buildMaritimeCorridorsGroup(
     line.userData.corridor = corridor
     group.add(line)
 
+    pulseGeo ??= new SphereGeometry(0.0058, 8, 6)
+    pulseMat ??= new MeshBasicMaterial({ color: 0x5eead4, toneMapped: false })
     // Two subtle animated shipping-flow pulses per sea lane
     for (let k = 0; k < 2; k += 1) {
       const dot = new Mesh(pulseGeo, pulseMat)
@@ -248,9 +262,15 @@ export function buildGdacsHazardsGroup(
     return { group, vortices }
   }
 
+  const glowCache = new Map<string, CanvasTexture>()
+
   for (const event of events.slice(0, 40)) {
     const { hex, css } = hazardAlertColor(event)
-    const glow = createSoftGlow(css)
+    let glow = glowCache.get(css)
+    if (!glow) {
+      glow = createSoftGlow(css)
+      glowCache.set(css, glow)
+    }
 
     if (event.event_type === 'TC') {
       const { container, spinner, axis } = buildCycloneVortex(
@@ -357,12 +377,7 @@ export function buildFintrafficVesselsGroup(vessels: FintrafficVessel[], visible
   // Interactive clickable markers + real COG heading vectors for top 85 moving/named vessels
   const dotGeo = new SphereGeometry(0.0062, 8, 6)
   const dotMat = new MeshBasicMaterial({ color: 0x6ee7b7, toneMapped: false })
-  const cogMat = new LineBasicMaterial({
-    color: 0xa7f3d0,
-    transparent: true,
-    opacity: 0.82,
-    depthWrite: false,
-  })
+  let cogMat: LineBasicMaterial | null = null
 
   for (const vessel of vessels.slice(0, 85)) {
     const pos = lonLatToVec(vessel.longitude, vessel.latitude, EARTH_RADIUS * 1.0155)
@@ -372,8 +387,15 @@ export function buildFintrafficVesselsGroup(vessels: FintrafficVessel[], visible
     group.add(dot)
 
     if (vessel.cog_deg !== null && vessel.sog_kn !== null && vessel.sog_kn > 0.4) {
+      cogMat ??= new LineBasicMaterial({
+        color: 0xa7f3d0,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      })
       const normal = pos.clone().normalize()
-      const east = new Vector3().crossVectors(new Vector3(0, 1, 0), normal).normalize()
+      const ref = Math.abs(normal.y) < 0.95 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+      const east = new Vector3().crossVectors(ref, normal).normalize()
       const north = new Vector3().crossVectors(normal, east).normalize()
       const rad = degToRad(vessel.cog_deg)
       const dir = north
@@ -409,27 +431,30 @@ export function buildRealShipVoyagesGroup(
     return { group, pulses }
   }
 
-  const lineMat = new LineBasicMaterial({
-    color: 0xfbbf24,
-    transparent: true,
-    opacity: 0.68,
-    depthWrite: false,
-  })
-  const stopGeo = new SphereGeometry(0.0046, 8, 6)
-  const stopMat = new MeshBasicMaterial({ color: 0xfde68a, toneMapped: false })
-  const shipGeo = new SphereGeometry(0.0062, 8, 6)
-  const shipMat = new MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })
+  let lineMat: LineBasicMaterial | null = null
+  let stopGeo: SphereGeometry | null = null
+  let stopMat: MeshBasicMaterial | null = null
+  let shipGeo: SphereGeometry | null = null
+  let shipMat: MeshBasicMaterial | null = null
 
   voyages.slice(0, 42).forEach((voyage, idx) => {
     if (voyage.waypoints.length < 2) return
     const pts = slerpOceanChain(voyage.waypoints, EARTH_RADIUS * 1.012, 8)
     if (pts.length < 2) return
 
+    lineMat ??= new LineBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    })
     const line = new Line(new BufferGeometry().setFromPoints(pts), lineMat)
     line.userData.voyage = voyage
     group.add(line)
 
     for (const stop of voyage.stops) {
+      stopGeo ??= new SphereGeometry(0.0046, 8, 6)
+      stopMat ??= new MeshBasicMaterial({ color: 0xfde68a, toneMapped: false })
       const stopDot = new Mesh(stopGeo, stopMat)
       stopDot.position.copy(lonLatToVec(stop.longitude, stop.latitude, EARTH_RADIUS * 1.0125))
       stopDot.userData.voyage = voyage
@@ -437,6 +462,8 @@ export function buildRealShipVoyagesGroup(
     }
 
     if (pulses.length < 28) {
+      shipGeo ??= new SphereGeometry(0.0062, 8, 6)
+      shipMat ??= new MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })
       const dot = new Mesh(shipGeo, shipMat)
       dot.position.copy(pts[0]!)
       dot.userData.voyage = voyage
@@ -470,10 +497,10 @@ export function buildSubmarineCablesGroup(cables: SubmarineCable[], visible: boo
       for (let i = 0; i < segment.length - 1; i += 1) {
         const a = segment[i]!
         const b = segment[i + 1]!
-        // Skip antimeridian wrap spikes (> 180 deg jump)
-        if (Math.abs(a.longitude - b.longitude) > 150) continue
+        // In 3D spherical coordinates, ±180° crossings are continuous; only skip bogus >45° straight jumps.
         const va = lonLatToVec(a.longitude, a.latitude, EARTH_RADIUS * 1.0048)
         const vb = lonLatToVec(b.longitude, b.latitude, EARTH_RADIUS * 1.0048)
+        if (va.distanceTo(vb) > 0.78) continue
         positions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z)
       }
     }

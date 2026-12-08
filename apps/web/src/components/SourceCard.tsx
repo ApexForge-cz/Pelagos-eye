@@ -1,18 +1,19 @@
-import type { SourceStatus } from '../api/status'
+import { safeExternalUrl } from '../api/safeUrl'
+import type { IngestionRun, SourceStatus } from '../api/status'
 import { StateBadge } from './StateBadge'
 
-const RUN_STATUS_ZH: Record<string, string> = {
+const RUN_STATUS_ZH: Record<IngestionRun['status'], string> = {
   succeeded: '成功',
   failed: '失败',
   running: '运行中',
   partial: '部分成功',
 }
 
-const REDIST_STATUS_ZH: Record<string, string> = {
-  verified_public: '已核验公开',
-  attribution_required: '署名公开',
-  restricted: '受限待审',
-  pending_review: '待合规复核',
+const REDIST_STATUS_ZH: Record<SourceStatus['redistribution_status'], string> = {
+  allowed: '已核验允许公开',
+  restricted: '受限再分发',
+  prohibited: '禁止公开再分发',
+  unreviewed: '待合规复核',
 }
 
 export function SourceCard({ source }: { source: SourceStatus }) {
@@ -76,16 +77,22 @@ export function SourceCard({ source }: { source: SourceStatus }) {
 
       <p className="attribution">{source.attribution_text}</p>
       <div className="source-links">
-        <a href={source.official_url} target="_blank" rel="noreferrer">
-          官方来源
-        </a>
-        {source.latest_version && (
-          <a href={source.latest_version.source_url} target="_blank" rel="noreferrer">
+        {safeExternalUrl(source.official_url) && (
+          <a href={safeExternalUrl(source.official_url)!} target="_blank" rel="noopener noreferrer">
+            官方来源
+          </a>
+        )}
+        {source.latest_version && safeExternalUrl(source.latest_version.source_url) && (
+          <a
+            href={safeExternalUrl(source.latest_version.source_url)!}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             版本来源
           </a>
         )}
-        {source.terms_url && (
-          <a href={source.terms_url} target="_blank" rel="noreferrer">
+        {safeExternalUrl(source.terms_url) && (
+          <a href={safeExternalUrl(source.terms_url)!} target="_blank" rel="noopener noreferrer">
             使用条款
           </a>
         )}

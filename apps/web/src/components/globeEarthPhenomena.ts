@@ -146,8 +146,8 @@ export function buildEonetEventsGroup(events: EonetEventRecord[], visible: boole
     return group
   }
 
-  const diamondGeo = new OctahedronGeometry(1, 0)
-  const sphereGeo = new SphereGeometry(1, 10, 8)
+  let diamondGeo: OctahedronGeometry | null = null
+  let sphereGeo: SphereGeometry | null = null
   const glowCache = new Map<string, CanvasTexture>()
 
   for (const ev of events.slice(0, 48)) {
@@ -164,10 +164,15 @@ export function buildEonetEventsGroup(events: EonetEventRecord[], visible: boole
     marker.userData.eonet = ev
 
     const isCrystal = ev.category_id === 'seaLakeIce' || ev.category_id === 'volcanoes'
-    const core = new Mesh(
-      isCrystal ? diamondGeo : sphereGeo,
-      new MeshBasicMaterial({ color: style.hex, toneMapped: false }),
-    )
+    let geo: BufferGeometry
+    if (isCrystal) {
+      diamondGeo ??= new OctahedronGeometry(1, 0)
+      geo = diamondGeo
+    } else {
+      sphereGeo ??= new SphereGeometry(1, 10, 8)
+      geo = sphereGeo
+    }
+    const core = new Mesh(geo, new MeshBasicMaterial({ color: style.hex, toneMapped: false }))
     core.scale.setScalar(style.size)
     core.userData.eonet = ev
     marker.add(core)
@@ -216,8 +221,8 @@ export function buildNdbcBuoysGroup(buoys: NdbcBuoyRecord[], visible: boolean): 
   }
 
   const buoyGeo = new OctahedronGeometry(0.0085, 0)
-  const calmMat = new MeshBasicMaterial({ color: 0xfde047, toneMapped: false })
-  const roughMat = new MeshBasicMaterial({ color: 0xfb923c, toneMapped: false })
+  let calmMat: MeshBasicMaterial | null = null
+  let roughMat: MeshBasicMaterial | null = null
   const glow = createSoftGlow('#fde047')
 
   for (const buoy of buoys.slice(0, 95)) {
@@ -228,7 +233,15 @@ export function buildNdbcBuoysGroup(buoys: NdbcBuoyRecord[], visible: boolean): 
     marker.position.copy(pos)
     marker.userData.buoy = buoy
 
-    const core = new Mesh(buoyGeo, isRough ? roughMat : calmMat)
+    let mat: MeshBasicMaterial
+    if (isRough) {
+      roughMat ??= new MeshBasicMaterial({ color: 0xfb923c, toneMapped: false })
+      mat = roughMat
+    } else {
+      calmMat ??= new MeshBasicMaterial({ color: 0xfde047, toneMapped: false })
+      mat = calmMat
+    }
+    const core = new Mesh(buoyGeo, mat)
     core.userData.buoy = buoy
     marker.add(core)
 

@@ -93,15 +93,23 @@ export function OverviewMinimap({
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="minimap-svg"
-        role="img"
-        aria-label="全球港航覆盖与当前视口缩略图"
+        role="button"
+        tabIndex={0}
+        aria-label="全球港航覆盖与当前视口缩略图（点击或按回车定位视口）"
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect()
-          const rx = (event.clientX - rect.left) / rect.width
-          const ry = (event.clientY - rect.top) / rect.height
+          if (rect.width <= 0 || rect.height <= 0) return
+          const rx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+          const ry = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))
           const lon = rx * 360 - 180
           const lat = 85 - ry * 170
-          onFocusCoordinate(lon, lat, `${lon.toFixed(1)}°, ${lat.toFixed(1)}°`)
+          onFocusCoordinate(lon, lat, `${lat.toFixed(1)}°, ${lon.toFixed(1)}°`)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onFocusCoordinate(105, 20, '全球默认中心')
+          }
         }}
       >
         <rect x="0" y="0" width={WIDTH} height={HEIGHT} fill="#0a0e16" />

@@ -36,6 +36,15 @@ function hitPriorityTier(object: Object3D): number {
  *    (such as orbital rings, corridors, or flight arcs passing overhead).
  * 3. Breaks ties within the same tier by camera distance (nearest wins).
  */
+export function isEffectivelyVisible(object: Object3D): boolean {
+  let current: Object3D | null = object
+  while (current) {
+    if (!current.visible) return false
+    current = current.parent
+  }
+  return true
+}
+
 export function pickBestSelectableHit(
   intersections: ReadonlyArray<Pick<Intersection<Object3D>, 'object' | 'distance'>>,
   earthHitDistance: number | null,
@@ -48,6 +57,7 @@ export function pickBestSelectableHit(
   let bestDistance = Number.POSITIVE_INFINITY
 
   for (const hit of intersections) {
+    if (!isEffectivelyVisible(hit.object)) continue
     if (!hasSelectableUserData(hit.object)) continue
     if (hit.distance > maxDistance) continue
 

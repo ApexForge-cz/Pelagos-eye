@@ -149,6 +149,7 @@ export function buildGlobalFieldTexture(
     lon: number,
     getter: (cell: GlobalGridCell) => number | null,
   ): number | null => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
     const clampedLat = Math.max(latMin, Math.min(latMax, lat))
     const latPos = ((clampedLat - latMin) / Math.max(latMax - latMin, 1e-6)) * (nLat - 1)
     const r0 = Math.floor(latPos)

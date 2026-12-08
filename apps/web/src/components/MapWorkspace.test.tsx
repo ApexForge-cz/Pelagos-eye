@@ -16,6 +16,8 @@ const mapMock = vi.hoisted(() => ({
   remove: vi.fn(),
 }))
 
+const markerInstances = vi.hoisted(() => [] as Array<{ remove: ReturnType<typeof vi.fn> }>)
+
 vi.mock('maplibre-gl', () => ({
   Map: vi.fn(function () {
     return mapMock
@@ -23,7 +25,15 @@ vi.mock('maplibre-gl', () => ({
   NavigationControl: vi.fn(),
   FullscreenControl: vi.fn(),
   AttributionControl: vi.fn(),
-  Marker: vi.fn(),
+  Marker: vi.fn(function () {
+    const instance = {
+      setLngLat: vi.fn().mockReturnThis(),
+      addTo: vi.fn().mockReturnThis(),
+      remove: vi.fn(),
+    }
+    markerInstances.push(instance)
+    return instance
+  }),
   setWorkerUrl: vi.fn(),
 }))
 
@@ -201,4 +211,69 @@ describe('selected AIS observation camera', () => {
       expect(mapMock.jumpTo).toHaveBeenCalledTimes(calls)
     },
   )
+
+  it('creates port markers once on load with zero orphans and normalizes antimeridian clicks', () => {
+    markerInstances.length = 0
+    const onSelection = vi.fn()
+    const port = {
+      id: 'p-1',
+      source_record_id: 'CNSHA',
+      record_type: 'unlocode' as const,
+      name: 'Shanghai (TEST DATA)',
+      country_code: 'CN',
+      un_locode: 'CNSHA',
+      longitude: 121.47,
+      latitude: 31.23,
+      coordinate_accuracy: 'published' as const,
+      function_code: '1-------',
+      source_status: 'AA',
+      source_updated_value: '2501',
+      quality_flags: [],
+      normalized_at: '2026-12-08T00:00:00Z',
+      provenance: {
+        source_slug: 'unece-unlocode',
+        source_display_name: 'TEST DATA UN/LOCODE',
+        source_url: 'https://example.test/ports',
+        attribution_text: 'TEST DATA',
+        data_version: '2025-1',
+        schema_version: 'v1',
+        published_at: null,
+        retrieved_at: '2026-12-08T00:00:00Z',
+        ingested_at: '2026-12-08T00:00:00Z',
+        normalized_at: '2026-12-08T00:00:00Z',
+        source_state: 'LIVE' as const,
+        cache_age_seconds: null,
+      },
+    }
+
+    const { rerender } = render(
+      <MapWorkspace {...props} ports={[port]} inspectMarine onSelection={onSelection} />,
+    )
+    // Before map load, zero DOM markers should be created
+    expect(markerInstances).toHaveLength(0)
+
+    act(() => emit('load'))
+    // Exactly 1 marker created (no duplicate orphan markers!)
+    expect(markerInstances).toHaveLength(1)
+
+    // Toggling portsVisible off removes that exact marker cleanly
+    rerender(
+      <MapWorkspace
+        {...props}
+        ports={[port]}
+        portsVisible={false}
+        inspectMarine
+        onSelection={onSelection}
+      />,
+    )
+    expect(markerInstances[0]!.remove).toHaveBeenCalledTimes(1)
+
+    // Clicking past the antimeridian normalizes longitude back into [-180, 180]
+    act(() => emit('click', { lngLat: { lng: 190.5, lat: 15.2 } }))
+    expect(onSelection).toHaveBeenCalledWith({
+      kind: 'coordinate',
+      longitude: -169.5,
+      latitude: 15.2,
+    })
+  })
 })

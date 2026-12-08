@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { getAircraftProfile } from './aviationProfiles'
 import {
   decodeUnLocodeFunctions,
-  getAircraftProfile,
   getCorridorProfile,
   getEarthquakeAssessment,
   getHazardProfile,
@@ -86,6 +86,8 @@ describe('domainProfiles (TEST DATA)', () => {
     expect(getCorridorProfile('asia-europe-suez').summary).toContain('苏伊士运河')
     expect(getAircraftProfile('A388', 38000, 0).modelDesc).toContain('空客 A380-800')
     expect(getAircraftProfile('A388', 38000, 0).flightPhase).toContain('高空平飞巡航')
+    expect(getShipTypeProfile('Passenger / Ferry')).toContain('客轮')
+    expect(getShipTypeProfile('High-speed craft')).toContain('高速客船')
     expect(getShipTypeProfile('Passenger')).toContain('客轮')
     expect(getHazardProfile('TC', 'Orange')).toContain('热带气旋')
   })

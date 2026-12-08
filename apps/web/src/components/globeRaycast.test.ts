@@ -1,5 +1,6 @@
 import {
   BufferGeometry,
+  Group,
   Line,
   LineBasicMaterial,
   Mesh,
@@ -74,5 +75,25 @@ describe('globeRaycast (TEST DATA)', () => {
 
     const picked = pickBestSelectableHit([{ object: craftMesh, distance: 3.1 }], null)
     expect(picked).toBe(craftMesh)
+  })
+
+  it('ignores hidden selectable objects and objects inside hidden parent groups', () => {
+    const hiddenGroup = new Group()
+    hiddenGroup.visible = false
+    const hiddenDot = new Mesh(new SphereGeometry(0.02, 8, 6), new MeshBasicMaterial())
+    hiddenDot.userData.selection = { kind: 'port', record: { id: 'hidden-port' } }
+    hiddenGroup.add(hiddenDot)
+
+    const visibleDot = new Mesh(new SphereGeometry(0.02, 8, 6), new MeshBasicMaterial())
+    visibleDot.userData.selection = { kind: 'port', record: { id: 'visible-port' } }
+
+    const picked = pickBestSelectableHit(
+      [
+        { object: hiddenDot, distance: 1.9 },
+        { object: visibleDot, distance: 2.1 },
+      ],
+      2.2,
+    )
+    expect(picked).toBe(visibleDot)
   })
 })

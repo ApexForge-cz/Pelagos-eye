@@ -311,29 +311,29 @@ export async function loadPointWeather(
 export async function searchGlobalPorts(
   query: string,
   signal?: AbortSignal,
-): Promise<PortRecord[]> {
+): Promise<LayerLoadState<PortRecord>> {
   const trimmed = query.trim()
-  if (trimmed.length < 2) return []
+  if (trimmed.length < 2) {
+    return { kind: 'ready', records: [], total: 0, truncated: false }
+  }
   const params = new URLSearchParams({
     q: trimmed,
     has_coordinates: 'true',
     limit: '12',
   })
-  const result = await requestLayer<PortRecord>(`/ports?${params}`, signal)
-  return result.kind === 'ready' ? result.records : []
+  return requestLayer<PortRecord>(`/ports?${params}`, signal)
 }
 
 export async function loadCountryPorts(
   countryCode: string,
   signal?: AbortSignal,
-): Promise<PortRecord[]> {
+): Promise<LayerLoadState<PortRecord>> {
   const params = new URLSearchParams({
     country_code: countryCode.toUpperCase(),
     has_coordinates: 'true',
     limit: '25',
   })
-  const result = await requestLayer<PortRecord>(`/ports?${params}`, signal)
-  return result.kind === 'ready' ? result.records : []
+  return requestLayer<PortRecord>(`/ports?${params}`, signal)
 }
 
 export async function refreshEarthquakesFeed(

@@ -35,7 +35,13 @@ export function sampleGlobalGridPoint(
 } {
   const nLat = grid.latitudes.length
   const nLon = grid.longitudes.length
-  if (nLat < 2 || nLon < 2 || grid.cells.length < nLat * nLon) {
+  if (
+    !Number.isFinite(lon) ||
+    !Number.isFinite(lat) ||
+    nLat < 2 ||
+    nLon < 2 ||
+    grid.cells.length < nLat * nLon
+  ) {
     return {
       temperatureC: null,
       windSpeedKn: null,

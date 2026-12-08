@@ -14,6 +14,7 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import type { GeofenceItem, HistoryCorridorCell, VesselTrack } from '../api/analytics'
 import type { LiveAisPosition } from '../api/liveAis'
 import type { LiveAisClientState } from '../api/liveAisState'
+import { safeExternalUrl } from '../api/safeUrl'
 import type {
   EarthquakeRecord,
   PortRecord,
@@ -44,6 +45,7 @@ interface MapWorkspaceProps {
   portsVisible: boolean
   earthquakesVisible: boolean
   weatherVisible?: boolean
+  vesselsVisible?: boolean
   inspectMarine: boolean
   onBoundsChange: (bounds: ViewportBounds) => void
   onSelection: (selection: MapSelection) => void
@@ -70,6 +72,7 @@ export function MapWorkspace({
   portsVisible,
   earthquakesVisible,
   weatherVisible = true,
+  vesselsVisible = true,
   inspectMarine,
   onBoundsChange,
   onSelection,
@@ -92,9 +95,8 @@ export function MapWorkspace({
   })
   const callbacksRef = useRef({ onBoundsChange, onSelection })
   const recordsRef = useRef({ ports, earthquakes, weatherStations, inspectMarine })
-  const visibilityRef = useRef({ portsVisible, earthquakesVisible, weatherVisible })
   const liveAisLayerRef = useRef<ReturnType<typeof mountLiveAisVesselLayer> | null>(null)
-  const liveAisRef = useRef({ liveAis, onVesselSelection })
+  const liveAisRef = useRef({ liveAis, onVesselSelection, vesselsVisible })
   const [now, setNow] = useState(() => Date.now())
   const [coordinates, setCoordinates] = useState('0.0000°, 0.0000°')
   const [basemapUnavailable, setBasemapUnavailable] = useState(false)
@@ -104,7 +106,11 @@ export function MapWorkspace({
     () => (liveAis ? visibleLiveAisPositions(liveAis.state, now, liveAis.transportConnected) : []),
     [liveAis, now],
   )
-  const selectedVessel = visibleVessels.find((position) => position.mmsi === selectedVesselMmsi)
+  const displayedVessels = useMemo(
+    () => (vesselsVisible ? visibleVessels : []),
+    [vesselsVisible, visibleVessels],
+  )
+  const selectedVessel = displayedVessels.find((position) => position.mmsi === selectedVesselMmsi)
 
   useEffect(() => {
     callbacksRef.current = { onBoundsChange, onSelection }
@@ -115,12 +121,8 @@ export function MapWorkspace({
   }, [ports, earthquakes, weatherStations, inspectMarine])
 
   useEffect(() => {
-    visibilityRef.current = { portsVisible, earthquakesVisible, weatherVisible }
-  }, [portsVisible, earthquakesVisible, weatherVisible])
-
-  useEffect(() => {
-    liveAisRef.current = { liveAis, onVesselSelection }
-  }, [liveAis, onVesselSelection])
+    liveAisRef.current = { liveAis, onVesselSelection, vesselsVisible }
+  }, [liveAis, onVesselSelection, vesselsVisible])
 
   useEffect(() => {
     if (!hasLiveAis) return
@@ -158,12 +160,22 @@ export function MapWorkspace({
     const emitBounds = () => {
       const bounds = map.getBounds()
       if (!bounds) return
-      const west = Math.max(-180, bounds.getWest())
-      const east = Math.min(180, bounds.getEast())
-      const south = Math.max(-90, bounds.getSouth())
-      const north = Math.min(90, bounds.getNorth())
-      if (west < east && south < north) {
+      const rawWest = bounds.getWest()
+      const rawEast = bounds.getEast()
+      const south = Math.max(-90, Math.min(90, bounds.getSouth()))
+      const north = Math.max(-90, Math.min(90, bounds.getNorth()))
+      if (south >= north) return
+      if (rawEast - rawWest >= 360) {
+        callbacksRef.current.onBoundsChange({ west: -180, south, east: 180, north })
+        return
+      }
+      const west = normalizeLongitude(rawWest)
+      const east = normalizeLongitude(rawEast)
+      if (west < east) {
         callbacksRef.current.onBoundsChange({ west, south, east, north })
+      } else {
+        // Antimeridian crossing: query full longitude band in this latitude strip instead of freezing
+        callbacksRef.current.onBoundsChange({ west: -180, south, east: 180, north })
       }
     }
 
@@ -175,31 +187,13 @@ export function MapWorkspace({
         liveAisRef.current.onVesselSelection?.(position)
       })
       liveAisLayerRef.current.update(
-        liveAisRef.current.liveAis
+        liveAisRef.current.vesselsVisible && liveAisRef.current.liveAis
           ? visibleLiveAisPositions(
               liveAisRef.current.liveAis.state,
               Date.now(),
               liveAisRef.current.liveAis.transportConnected,
             )
           : [],
-      )
-      activeMarkers.ports = createPortMarkers(
-        map,
-        recordsRef.current.ports,
-        visibilityRef.current.portsVisible,
-        callbacksRef,
-      )
-      activeMarkers.earthquakes = createEarthquakeMarkers(
-        map,
-        recordsRef.current.earthquakes,
-        visibilityRef.current.earthquakesVisible,
-        callbacksRef,
-      )
-      activeMarkers.weather = createWeatherMarkers(
-        map,
-        recordsRef.current.weatherStations,
-        visibilityRef.current.weatherVisible,
-        callbacksRef,
       )
       emitBounds()
       void attachOpenStreetMap(map, basemapController.signal).then((unavailable) => {
@@ -209,14 +203,18 @@ export function MapWorkspace({
 
     map.on('moveend', emitBounds)
     map.on('mousemove', (event: MapMouseEvent) => {
-      setCoordinates(`${event.lngLat.lng.toFixed(4)}°, ${event.lngLat.lat.toFixed(4)}°`)
+      const lon = normalizeLongitude(event.lngLat.lng)
+      const lat = Math.max(-90, Math.min(90, event.lngLat.lat))
+      setCoordinates(`${lat.toFixed(4)}°, ${lon.toFixed(4)}°`)
     })
     map.on('click', (event: MapMouseEvent) => {
       if (!recordsRef.current.inspectMarine) return
+      const lon = normalizeLongitude(event.lngLat.lng)
+      const lat = Math.max(-90, Math.min(90, event.lngLat.lat))
       callbacksRef.current.onSelection({
         kind: 'coordinate',
-        longitude: event.lngLat.lng,
-        latitude: event.lngLat.lat,
+        longitude: lon,
+        latitude: lat,
       })
     })
 
@@ -225,6 +223,9 @@ export function MapWorkspace({
       clearMarkers(activeMarkers.ports)
       clearMarkers(activeMarkers.earthquakes)
       clearMarkers(activeMarkers.weather)
+      activeMarkers.ports = []
+      activeMarkers.earthquakes = []
+      activeMarkers.weather = []
       liveAisLayerRef.current?.remove()
       liveAisLayerRef.current = null
       map.remove()
@@ -233,45 +234,46 @@ export function MapWorkspace({
   }, [])
 
   useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
+    if (!readyMap) return
     clearMarkers(markersRef.current.ports)
-    markersRef.current.ports = createPortMarkers(map, ports, portsVisible, callbacksRef)
-  }, [ports, portsVisible])
+    markersRef.current.ports = createPortMarkers(readyMap, ports, portsVisible, callbacksRef)
+  }, [readyMap, ports, portsVisible])
 
   useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
+    if (!readyMap) return
     clearMarkers(markersRef.current.earthquakes)
     markersRef.current.earthquakes = createEarthquakeMarkers(
-      map,
+      readyMap,
       earthquakes,
       earthquakesVisible,
       callbacksRef,
     )
-  }, [earthquakes, earthquakesVisible])
+  }, [readyMap, earthquakes, earthquakesVisible])
 
   useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
+    if (!readyMap) return
     clearMarkers(markersRef.current.weather)
     markersRef.current.weather = createWeatherMarkers(
-      map,
+      readyMap,
       weatherStations,
       weatherVisible,
       callbacksRef,
     )
-  }, [weatherStations, weatherVisible])
+  }, [readyMap, weatherStations, weatherVisible])
 
   useEffect(() => {
-    liveAisLayerRef.current?.update(visibleVessels)
-  }, [visibleVessels])
+    liveAisLayerRef.current?.update(displayedVessels)
+  }, [displayedVessels])
 
   useEffect(() => {
     if (!readyMap || !cameraTarget || typeof readyMap.jumpTo !== 'function') return
+    const targetZoom =
+      cameraTarget.distance !== undefined
+        ? Math.max(2, Math.min(9, 10.5 - cameraTarget.distance * 2.1))
+        : 5.5
     readyMap.jumpTo({
-      center: [cameraTarget.longitude, cameraTarget.latitude],
-      zoom: cameraTarget.distance && cameraTarget.distance < 2.2 ? 7 : 5.5,
+      center: [normalizeLongitude(cameraTarget.longitude), cameraTarget.latitude],
+      zoom: targetZoom,
     })
   }, [readyMap, cameraTarget])
 
@@ -355,15 +357,16 @@ export function MapWorkspace({
           {attributions.size > 0 && (
             <span>
               Source{' '}
-              {[...attributions].map(([key, attribution]) =>
-                attribution.url.startsWith('https://') ? (
-                  <a key={key} href={attribution.url} target="_blank" rel="noreferrer">
+              {[...attributions].map(([key, attribution]) => {
+                const href = safeExternalUrl(attribution.url)
+                return href ? (
+                  <a key={key} href={href} target="_blank" rel="noopener noreferrer">
                     {attribution.label}
                   </a>
                 ) : (
                   <span key={key}>{attribution.label} </span>
-                ),
-              )}
+                )
+              })}
             </span>
           )}
         </div>
@@ -373,6 +376,11 @@ export function MapWorkspace({
       </div>
     </div>
   )
+}
+
+function normalizeLongitude(lng: number): number {
+  if (!Number.isFinite(lng)) return 0
+  return ((((lng + 180) % 360) + 360) % 360) - 180
 }
 
 async function attachOpenStreetMap(map: MapLibreMap, signal: AbortSignal): Promise<boolean> {

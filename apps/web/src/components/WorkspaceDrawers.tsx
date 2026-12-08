@@ -16,6 +16,7 @@ import {
 
 import type {
   GeofenceItem,
+  GroundedFinding,
   HistoryCorridorsData,
   HistorySummaryData,
   HistoryTracksData,
@@ -25,53 +26,67 @@ import type {
   RiskIndicator,
   RiskIndicatorsData,
   RiskReviewStatus,
+  RiskSeverity,
 } from '../api/analytics'
-import type { PlatformStatus } from '../api/status'
+import type { IngestionRun, PlatformStatus } from '../api/status'
 import { AreaTrendChart } from './HudCharts'
 import { SourceCard } from './SourceCard'
 import { StateBadge } from './StateBadge'
 
-const SEVERITY_ZH: Record<string, string> = {
+const SEVERITY_ZH: Record<RiskSeverity, string> = {
   elevated: '较高关注',
-  advisory: '提示复核',
+  warning: '预警复核',
   info: '一般信息',
 }
 
-const REVIEW_STATUS_ZH: Record<string, string> = {
+const REVIEW_STATUS_ZH: Record<RiskReviewStatus, string> = {
   open: '待复核',
   acknowledged: '已确认',
   dismissed: '已归档',
 }
 
-const GROUNDING_ZH: Record<string, string> = {
+const GROUNDING_ZH: Record<IntelligenceBriefData['grounding_status'], string> = {
   grounded: '证据充分',
   partial_coverage: '部分覆盖',
-  refused_no_coverage: '覆盖不足已拒答',
+  insufficient_evidence: '证据不足已拒答',
 }
 
-const CONFIDENCE_ZH: Record<string, string> = {
+const CONFIDENCE_ZH: Record<GroundedFinding['confidence'], string> = {
   high: '高',
-  medium: '中',
-  low: '低',
+  moderate: '中',
+  limited: '有限',
 }
 
 const EVIDENCE_KEY_ZH: Record<string, string> = {
+  distance_km: '球面距离 (km)',
   geodesic_distance_km: '球面距离 (km)',
   magnitude: '震级',
   depth_km: '震源深度 (km)',
+  sog_knots: '航速 (kt)',
   speed_knots: '航速 (kt)',
+  circular_delta_deg: '航向变化 (°)',
   course_delta_deg: '航向变化 (°)',
+  gap_seconds: '信号间隔 (秒)',
   gap_minutes: '信号间隔 (分)',
   wave_height_m: '有效波高 (m)',
+  ocean_current_velocity_kmh: '洋流流速 (km/h)',
+  nearest_port_name: '邻近港口',
   port_name: '邻近港口',
   mmsi: 'MMSI',
+  event_id: '地震事件 ID',
 }
 
-const RUN_STATUS_ZH: Record<string, string> = {
+const RUN_STATUS_ZH: Record<IngestionRun['status'], string> = {
   succeeded: '成功',
   failed: '失败',
   running: '运行中',
   partial: '部分成功',
+}
+
+function formatLatLonHemisphere(lat: number, lon: number): string {
+  const latDir = lat >= 0 ? '°N' : '°S'
+  const lonDir = lon >= 0 ? '°E' : '°W'
+  return `${Math.abs(lat).toFixed(2)}${latDir}, ${Math.abs(lon).toFixed(2)}${lonDir}`
 }
 
 export function HistoryAnalyticsDrawer({
@@ -175,6 +190,13 @@ export function HistoryAnalyticsDrawer({
           </button>
         </div>
       </div>
+
+      {summary.coverage_status === 'NO COVERAGE' && (
+        <p className="caveat-banner" role="status">
+          NO COVERAGE · {summary.coverage_note}（当前查询范围不在 NOAA MarineCadastre
+          美国水域历史归档覆盖内，未用零值替代）
+        </p>
+      )}
 
       <div className="drawer-grid">
         <div className="drawer-card">
@@ -320,9 +342,7 @@ export function HistoryAnalyticsDrawer({
                 }
               >
                 <span className="rank-chip">{idx + 1}</span>
-                <span>
-                  {cell.center_latitude.toFixed(2)}°N, {cell.center_longitude.toFixed(2)}°E
-                </span>
+                <span>{formatLatLonHemisphere(cell.center_latitude, cell.center_longitude)}</span>
                 <strong>{cell.position_count} 条</strong>
                 <small>{(cell.density_share * 100).toFixed(1)}%</small>
               </button>
@@ -370,6 +390,7 @@ export function HistoryAnalyticsDrawer({
 export function RiskCenterDrawer({
   riskData,
   geofences,
+  actionError = null,
   onReview,
   onCreateGeofence,
   onDeleteGeofence,
@@ -378,6 +399,7 @@ export function RiskCenterDrawer({
 }: {
   riskData: RiskIndicatorsData | null
   geofences: GeofenceItem[]
+  actionError?: string | null
   onReview: (indicator: RiskIndicator, status: RiskReviewStatus) => Promise<void>
   onCreateGeofence: (payload: {
     name: string
@@ -398,6 +420,7 @@ export function RiskCenterDrawer({
   const [maxLon, setMaxLon] = useState('-89.2')
   const [maxLat, setMaxLat] = useState('29.8')
   const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
 
   const indicators = useMemo(() => {
     const all = riskData?.indicators ?? []
@@ -406,15 +429,44 @@ export function RiskCenterDrawer({
 
   const submitGeofence = async (event: React.FormEvent) => {
     event.preventDefault()
+    const trimmedName = fenceName.trim()
+    const parsedMinLon = Number(minLon)
+    const parsedMinLat = Number(minLat)
+    const parsedMaxLon = Number(maxLon)
+    const parsedMaxLat = Number(maxLat)
+    if (!trimmedName) {
+      setFormError('请输入有效的围栏名称')
+      return
+    }
+    if (
+      ![parsedMinLon, parsedMinLat, parsedMaxLon, parsedMaxLat].every((value) =>
+        Number.isFinite(value),
+      )
+    ) {
+      setFormError('围栏坐标必须为有效数字（WGS 84）')
+      return
+    }
+    if (
+      parsedMinLon < -180 ||
+      parsedMaxLon > 180 ||
+      parsedMinLon >= parsedMaxLon ||
+      parsedMinLat < -90 ||
+      parsedMaxLat > 90 ||
+      parsedMinLat >= parsedMaxLat
+    ) {
+      setFormError('坐标须满足 -180 ≤ 西经 < 东经 ≤ 180 且 -90 ≤ 南纬 < 北纬 ≤ 90')
+      return
+    }
+    setFormError(null)
     setSubmitting(true)
     try {
       await onCreateGeofence({
-        name: fenceName,
+        name: trimmedName,
         description: 'PostGIS WGS 84 有界地理围栏复核区',
-        min_longitude: Number(minLon),
-        min_latitude: Number(minLat),
-        max_longitude: Number(maxLon),
-        max_latitude: Number(maxLat),
+        min_longitude: parsedMinLon,
+        min_latitude: parsedMinLat,
+        max_longitude: parsedMaxLon,
+        max_latitude: parsedMaxLat,
       })
     } finally {
       setSubmitting(false)
@@ -436,6 +488,12 @@ export function RiskCenterDrawer({
           返回总览
         </button>
       </div>
+
+      {actionError && (
+        <p className="form-error-msg" role="alert">
+          {actionError}
+        </p>
+      )}
 
       <div className="filter-pills" role="group" aria-label="按规则筛选">
         {[
@@ -560,6 +618,11 @@ export function RiskCenterDrawer({
                 <input value={maxLat} onChange={(e) => setMaxLat(e.target.value)} required />
               </label>
             </div>
+            {formError && (
+              <p className="form-error-msg" role="alert">
+                {formError}
+              </p>
+            )}
             <button type="submit" className="primary-pill" disabled={submitting}>
               <Plus size={13} /> {submitting ? '保存中…' : '创建围栏'}
             </button>
@@ -604,6 +667,7 @@ export function IntelligenceDrawer({
   presets,
   brief,
   loading,
+  actionError = null,
   onGenerate,
   onFocusCoordinate,
   onClose,
@@ -611,6 +675,7 @@ export function IntelligenceDrawer({
   presets: RegionPreset[]
   brief: IntelligenceBriefData | null
   loading: boolean
+  actionError?: string | null
   onGenerate: (
     presetId: string,
     topic: 'overview' | 'ports' | 'seismic' | 'history' | 'risk',
@@ -682,6 +747,12 @@ export function IntelligenceDrawer({
           <ShieldCheck size={14} /> {loading ? '汇编证据中…' : '生成证据简报'}
         </button>
       </div>
+
+      {actionError && (
+        <p className="form-error-msg" role="alert">
+          {actionError}
+        </p>
+      )}
 
       {brief ? (
         <div className="drawer-grid">
@@ -764,6 +835,7 @@ export interface LiveFeedHealthItem {
   contentLabel: string
   countText: string
   cacheAgeSec: number | null
+  retrievedAt?: string | null
   coverage: string
 }
 
@@ -778,6 +850,11 @@ export function DataProvenanceDrawer({
   liveFeeds?: LiveFeedHealthItem[]
   onClose: () => void
 }) {
+  const [clockMs, setClockMs] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockMs(Date.now()), 10_000)
+    return () => window.clearInterval(timer)
+  }, [])
   const activeFeedCount = liveFeeds.filter((f) => f.state !== 'OFFLINE').length
   return (
     <section className="workspace-drawer" aria-label="数据溯源、采集诊断与系统健康">
@@ -802,7 +879,10 @@ export function DataProvenanceDrawer({
             <h3>
               全链路空天海地实时官源健康矩阵（{activeFeedCount} / {liveFeeds.length} 路活跃）
             </h3>
-            <span className="content-pill">LIVE / MODEL / DERIVED</span>
+            <div className="drawer-pill-pair">
+              <span className="content-pill">MODEL DATA</span>
+              <span className="content-pill">DERIVED</span>
+            </div>
           </div>
           <div className="runs-table-wrap">
             <table className="runs-table">
@@ -818,29 +898,35 @@ export function DataProvenanceDrawer({
                 </tr>
               </thead>
               <tbody>
-                {liveFeeds.map((feed) => (
-                  <tr key={feed.id}>
-                    <td>
-                      <strong>{feed.name}</strong>
-                    </td>
-                    <td>{feed.domain}</td>
-                    <td>
-                      <StateBadge state={feed.state} />
-                    </td>
-                    <td>
-                      <span className="content-pill">{feed.contentLabel}</span>
-                    </td>
-                    <td>{feed.countText}</td>
-                    <td>
-                      {feed.cacheAgeSec !== null
-                        ? feed.cacheAgeSec < 60
-                          ? `${feed.cacheAgeSec}s`
-                          : `${Math.round(feed.cacheAgeSec / 60)}m`
-                        : '—'}
-                    </td>
-                    <td>{feed.coverage}</td>
-                  </tr>
-                ))}
+                {liveFeeds.map((feed) => {
+                  const retrievedMs = feed.retrievedAt ? Date.parse(feed.retrievedAt) : NaN
+                  const effectiveAgeSec = Number.isFinite(retrievedMs)
+                    ? Math.max(0, Math.floor((clockMs - retrievedMs) / 1000))
+                    : feed.cacheAgeSec
+                  return (
+                    <tr key={feed.id}>
+                      <td>
+                        <strong>{feed.name}</strong>
+                      </td>
+                      <td>{feed.domain}</td>
+                      <td>
+                        <StateBadge state={feed.state} />
+                      </td>
+                      <td>
+                        <span className="content-pill">{feed.contentLabel}</span>
+                      </td>
+                      <td>{feed.countText}</td>
+                      <td>
+                        {effectiveAgeSec !== null
+                          ? effectiveAgeSec < 60
+                            ? `${effectiveAgeSec}s`
+                            : `${Math.round(effectiveAgeSec / 60)}m`
+                          : '—'}
+                      </td>
+                      <td>{feed.coverage}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

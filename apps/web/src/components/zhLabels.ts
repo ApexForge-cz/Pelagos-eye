@@ -1,15 +1,3 @@
-export const HUB_NAME_ZH: Record<string, string> = {
-  London: '伦敦',
-  Frankfurt: '法兰克福',
-  Dubai: '迪拜',
-  Singapore: '新加坡',
-  'Hong Kong': '香港',
-  Tokyo: '东京',
-  'Los Angeles': '洛杉矶',
-  'New York': '纽约',
-  Sydney: '悉尼',
-}
-
 export const HAZARD_TYPE_ZH: Record<string, string> = {
   TC: '热带气旋 / 台风',
   TS: '海啸',

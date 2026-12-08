@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useId, useMemo } from 'react'
 
 export interface DonutSegment {
   id: string
@@ -45,13 +45,8 @@ export function DonutBreakdownChart({
       <div className="donut-rows">
         {segments.map((seg) => {
           const share = total > 0 ? ((seg.value / total) * 100).toFixed(1) : '—'
-          return (
-            <button
-              key={seg.id}
-              type="button"
-              className={`donut-row ${seg.onClick ? 'is-clickable' : ''}`}
-              onClick={seg.onClick}
-            >
+          const content = (
+            <>
               <span
                 className="donut-dot"
                 style={{ backgroundColor: seg.color }}
@@ -62,7 +57,24 @@ export function DonutBreakdownChart({
               <span className="donut-row-share">
                 {share === '—' ? seg.stateLabel : `${share}%`}
               </span>
-            </button>
+            </>
+          )
+          if (seg.onClick) {
+            return (
+              <button
+                key={seg.id}
+                type="button"
+                className="donut-row is-clickable"
+                onClick={seg.onClick}
+              >
+                {content}
+              </button>
+            )
+          }
+          return (
+            <div key={seg.id} className="donut-row">
+              {content}
+            </div>
           )
         })}
       </div>
@@ -129,27 +141,34 @@ export function AreaTrendChart({
   const plotW = width - padLeft - padRight
   const plotH = height - padTop - padBottom
 
+  const gradId = `area-grad-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+
   const geometry = useMemo(() => {
-    if (points.length === 0) return null
-    const maxVal = Math.max(...points.map((p) => p.value), 1)
-    const minVal = 0
+    const finitePoints = points.filter((p) => Number.isFinite(p.value))
+    if (finitePoints.length === 0) return null
+    const values = finitePoints.map((p) => p.value)
+    const minVal = Math.min(0, ...values)
+    const maxVal = Math.max(...values, minVal + 1)
     const span = Math.max(maxVal - minVal, 1e-6)
-    const coords = points.map((p, idx) => {
+    const coords = finitePoints.map((p, idx) => {
       const x =
-        points.length === 1 ? padLeft + plotW / 2 : padLeft + (idx / (points.length - 1)) * plotW
+        finitePoints.length === 1
+          ? padLeft + plotW / 2
+          : padLeft + (idx / (finitePoints.length - 1)) * plotW
       const y = padTop + plotH - ((p.value - minVal) / span) * plotH
       return { x, y, point: p }
     })
     const linePath = coords
       .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
       .join(' ')
+    const baselineY = padTop + plotH - ((0 - minVal) / span) * plotH
     const areaPath =
       coords.length > 0
-        ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${coords[0]!.x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
+        ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(1)} ${baselineY.toFixed(1)} L ${coords[0]!.x.toFixed(1)} ${baselineY.toFixed(1)} Z`
         : ''
     const ticks = [0, 0.5, 1].map((ratio) => ({
       y: padTop + plotH - ratio * plotH,
-      label: formatCompact(maxVal * ratio),
+      label: formatCompact(minVal + span * ratio),
     }))
     return { coords, linePath, areaPath, ticks }
   }, [points, padLeft, padTop, plotH, plotW])
@@ -157,8 +176,6 @@ export function AreaTrendChart({
   if (!geometry) {
     return <p className="chart-empty">{emptyText}</p>
   }
-
-  const gradId = `area-grad-${ariaLabel.replace(/[^a-zA-Z0-9]/g, '')}`
 
   return (
     <div className="area-chart-wrap">

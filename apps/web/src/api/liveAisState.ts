@@ -102,6 +102,27 @@ export function reduceLiveAisEvent(
   }
 }
 
+export function pruneExpiredPositions(
+  state: LiveAisClientState,
+  nowMs: number,
+  maxAgeMs = 300_000,
+): LiveAisClientState {
+  const entries = Object.entries(state.positions)
+  if (entries.length === 0) return state
+  const kept: Record<string, LiveAisPosition> = {}
+  let removed = false
+  for (const [mmsi, pos] of entries) {
+    const observedMs = Date.parse(pos.observed_at)
+    if (!Number.isFinite(observedMs) || nowMs - observedMs > maxAgeMs) {
+      removed = true
+    } else {
+      kept[mmsi] = pos
+    }
+  }
+  if (!removed) return state
+  return { ...state, positions: kept }
+}
+
 function rejectUntilSnapshot(
   state: LiveAisClientState,
   event: Exclude<LiveAisServerEvent, { event: 'vessel.snapshot' }>,

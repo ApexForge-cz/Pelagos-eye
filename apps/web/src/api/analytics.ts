@@ -377,6 +377,23 @@ export async function loadRiskIndicators(signal?: AbortSignal): Promise<RiskIndi
   return data && Array.isArray(data.indicators) ? data : null
 }
 
+export interface ActionResult<T = void> {
+  ok: boolean
+  data?: T
+  error?: string
+}
+
+async function extractProblemError(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: unknown; title?: unknown }
+    if (typeof body.detail === 'string' && body.detail.trim()) return body.detail.trim()
+    if (typeof body.title === 'string' && body.title.trim()) return body.title.trim()
+  } catch {
+    // Non-JSON error body
+  }
+  return `${fallback} (HTTP ${response.status})`
+}
+
 export async function updateRiskReview(
   indicatorId: string,
   payload: {
@@ -385,7 +402,8 @@ export async function updateRiskReview(
     review_note?: string
     reviewed_by?: string
   },
-): Promise<boolean> {
+  signal?: AbortSignal,
+): Promise<ActionResult> {
   try {
     const response = await fetch(`/risk/indicators/${encodeURIComponent(indicatorId)}/review`, {
       method: 'PATCH',
@@ -395,10 +413,15 @@ export async function updateRiskReview(
         'X-OceanScope-Request': '1',
       },
       body: JSON.stringify(payload),
+      signal,
     })
-    return response.ok
-  } catch {
-    return false
+    if (!response.ok) {
+      return { ok: false, error: await extractProblemError(response, '更新风险复核状态失败') }
+    }
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return { ok: false, error: '网络连接失败，无法保存复核状态' }
   }
 }
 
@@ -414,7 +437,7 @@ export async function createGeofence(payload: {
   min_latitude: number
   max_longitude: number
   max_latitude: number
-}): Promise<GeofenceItem | null> {
+}): Promise<ActionResult<GeofenceItem>> {
   try {
     const response = await fetch('/risk/geofences', {
       method: 'POST',
@@ -425,22 +448,27 @@ export async function createGeofence(payload: {
       },
       body: JSON.stringify(payload),
     })
-    if (!response.ok) return null
-    return (await response.json()) as GeofenceItem
+    if (!response.ok) {
+      return { ok: false, error: await extractProblemError(response, '创建地理围栏失败') }
+    }
+    return { ok: true, data: (await response.json()) as GeofenceItem }
   } catch {
-    return null
+    return { ok: false, error: '网络连接失败，无法创建地理围栏' }
   }
 }
 
-export async function deleteGeofence(geofenceId: string): Promise<boolean> {
+export async function deleteGeofence(geofenceId: string): Promise<ActionResult> {
   try {
     const response = await fetch(`/risk/geofences/${encodeURIComponent(geofenceId)}`, {
       method: 'DELETE',
       headers: { 'X-OceanScope-Request': '1' },
     })
-    return response.ok
+    if (!response.ok) {
+      return { ok: false, error: await extractProblemError(response, '删除地理围栏失败') }
+    }
+    return { ok: true }
   } catch {
-    return false
+    return { ok: false, error: '网络连接失败，无法删除地理围栏' }
   }
 }
 
@@ -451,19 +479,26 @@ export async function loadIntelligencePresets(
   return data && Array.isArray(data.presets) ? data.presets : null
 }
 
-export async function requestIntelligenceBrief(payload: {
-  preset_id?: string
-  topic?: 'overview' | 'ports' | 'seismic' | 'history' | 'risk'
-}): Promise<IntelligenceBriefData | null> {
+export async function requestIntelligenceBrief(
+  payload: {
+    preset_id?: string
+    topic?: 'overview' | 'ports' | 'seismic' | 'history' | 'risk'
+  },
+  signal?: AbortSignal,
+): Promise<ActionResult<IntelligenceBriefData>> {
   try {
     const response = await fetch('/intelligence/brief', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     })
-    if (!response.ok) return null
-    return (await response.json()) as IntelligenceBriefData
-  } catch {
-    return null
+    if (!response.ok) {
+      return { ok: false, error: await extractProblemError(response, '生成证据简报失败') }
+    }
+    return { ok: true, data: (await response.json()) as IntelligenceBriefData }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return { ok: false, error: '网络连接失败，无法生成证据简报' }
   }
 }

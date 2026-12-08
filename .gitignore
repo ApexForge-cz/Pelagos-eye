@@ -72,5 +72,6 @@ tmp/
 Thumbs.db
 desktop.ini
 
-# Local infrastructure overrides
+# Local infrastructure overrides and compiled local launchers
 docker-compose.override.yml
+OceanScope_Launcher.exe

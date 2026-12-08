@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections.abc import Callable
@@ -8,9 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-import httpx
-
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight, safe_bounded_get
 
 CELESTRAK_STATIONS_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json"
 CELESTRAK_WEATHER_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=json"
@@ -136,15 +136,18 @@ def _default_fetch_gp_list(url: str) -> list[dict[str, Any]]:
         "Accept": "application/json",
     }
     try:
-        with httpx.Client(timeout=12.0, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"CelesTrak HTTP {resp.status_code} for {url}")
-            payload = resp.json()
-            if not isinstance(payload, list):
-                raise RuntimeError("CelesTrak GP payload was not a JSON array")
-            return [item for item in payload if isinstance(item, dict)]
-    except httpx.HTTPError as exc:
+        raw = safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=12.0,
+            max_bytes=8 * 1024 * 1024,
+        )
+        assert raw is not None
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, list):
+            raise RuntimeError("CelesTrak GP payload was not a JSON array")
+        return [item for item in payload if isinstance(item, dict)]
+    except Exception as exc:
         raise RuntimeError(f"CelesTrak request failed for {url}: {exc}") from exc
 
 
@@ -338,6 +341,7 @@ class CelesTrakSatelliteService:
         self._fetch_gp_list = fetch_gp_list or _default_fetch_gp_list
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._raw_cache: tuple[datetime, list[dict[str, Any]]] | None = None
 
     def get_satellites(self, *, force_refresh: bool = False) -> SatellitesSnapshot:
@@ -356,21 +360,27 @@ class CelesTrakSatelliteService:
             )
 
         try:
-            fresh_entries = self._fetch_raw_gp_entries()
+            fetched_at, fresh_entries = self._singleflight.do(
+                "celestrak-gp",
+                lambda: (self._now(), self._fetch_raw_gp_entries()),
+            )
             with self._lock:
-                self._raw_cache = (now, fresh_entries)
+                if self._raw_cache is None or fetched_at >= self._raw_cache[0]:
+                    self._raw_cache = (fetched_at, fresh_entries)
             return self._build_snapshot(
                 entries=fresh_entries,
-                now=now,
-                retrieved_at=now,
+                now=fetched_at,
+                retrieved_at=fetched_at,
                 source_state="LIVE",
             )
         except Exception as exc:
-            if cached is not None and (now - cached[0]) <= GP_STALE_TTL:
+            with self._lock:
+                latest_cached = self._raw_cache or cached
+            if latest_cached is not None and (now - latest_cached[0]) <= GP_STALE_TTL:
                 return self._build_snapshot(
-                    entries=cached[1],
+                    entries=latest_cached[1],
                     now=now,
-                    retrieved_at=cached[0],
+                    retrieved_at=latest_cached[0],
                     source_state="CACHED",
                 )
             raise SourceDataUnavailableError(

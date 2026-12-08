@@ -51,7 +51,11 @@ def run_smoke(base_url: str, *, timeout_seconds: float = 5.0) -> dict[str, objec
             ]
             # 200 expected for healthy endpoints; 503 ProblemDetail allowed only when a source
             # archive is intentionally not yet ingested on a fresh environment.
-            ok = response.status_code == 200 and not missing_headers
+            is_problem_503 = (
+                response.status_code == 503
+                and response.headers.get("content-type", "").startswith("application/problem+json")
+            )
+            ok = (response.status_code == 200 or is_problem_503) and not missing_headers
             if not ok:
                 all_passed = False
             results.append(
@@ -63,18 +67,29 @@ def run_smoke(base_url: str, *, timeout_seconds: float = 5.0) -> dict[str, objec
                 }
             )
 
-        # Verify POST /intelligence/brief grounded or partial response
+        # Verify POST /intelligence/brief grounded or partial response + security headers
         brief = client.post(
             "/intelligence/brief",
+            headers={"X-OceanScope-Request": "1"},
             json={"preset_id": "us-gulf-ais", "topic": "overview"},
         )
-        brief_ok = brief.status_code == 200 and brief.json().get("content_label") == "DERIVED"
+        brief_missing_headers = [
+            header
+            for header, expected in REQUIRED_SECURITY_HEADERS.items()
+            if brief.headers.get(header) != expected
+        ]
+        brief_ok = (
+            brief.status_code == 200
+            and brief.json().get("content_label") == "DERIVED"
+            and not brief_missing_headers
+        )
         if not brief_ok:
             all_passed = False
         results.append(
             {
                 "path": "POST /intelligence/brief",
                 "status_code": brief.status_code,
+                "missing_security_headers": brief_missing_headers,
                 "grounding_status": brief.json().get("grounding_status")
                 if brief.status_code == 200
                 else None,

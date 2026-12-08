@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
+from oceanscope_api.core.http import validate_public_http_url
 from oceanscope_api.earthquakes.contracts import (
     EarthquakeParseResult,
     EarthquakeSchemaError,
@@ -107,7 +108,7 @@ class UsgsEarthquakeParser:
             provider_status=_optional_text(properties.get("status")),
             tsunami=bool(tsunami_value),
             significance=significance,
-            detail_url=_optional_text(properties.get("detail")),
+            detail_url=validate_public_http_url(_optional_text(properties.get("detail"))),
             quality_flags=[],
             raw_record=feature,
         )

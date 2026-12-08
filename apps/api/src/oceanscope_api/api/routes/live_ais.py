@@ -53,6 +53,10 @@ class LiveAisAccessPolicy:
             loopback_hosts = {"localhost", "127.0.0.1", "::1"}
             if parsed.hostname not in loopback_hosts or client_host not in loopback_hosts:
                 return "loopback_only"
+        elif self.environment == "test":
+            test_hosts = {"localhost", "127.0.0.1", "::1", "testserver", "testclient"}
+            if parsed.hostname not in test_hosts or client_host not in test_hosts:
+                return "loopback_only"
         return None
 
 

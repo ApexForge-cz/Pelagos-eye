@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from oceanscope_api.core.errors import (
+    ConflictError,
     DatabaseUnavailableError,
     InvalidQueryError,
     ResourceNotFoundError,
@@ -716,8 +717,12 @@ class RiskEngineService:
         reviewed_by: str | None = None,
     ) -> StoredReviewState:
         cleaned_id = indicator_id.strip()
-        if not cleaned_id or len(cleaned_id) > 64:
-            raise InvalidQueryError("indicator_id must be 1..64 characters")
+        if (
+            not cleaned_id
+            or len(cleaned_id) > 64
+            or not all(ch.isalnum() or ch in ":._-" for ch in cleaned_id)
+        ):
+            raise InvalidQueryError("indicator_id must be 1..64 safe identifier characters")
         if rule_id not in VALID_RULE_IDS:
             raise InvalidQueryError(f"unsupported rule_id: {rule_id}")
         if review_status not in REVIEW_STATUSES:
@@ -756,6 +761,8 @@ class RiskEngineService:
             raise InvalidQueryError("geofence longitude span cannot exceed 30 degrees")
         if command.max_latitude - command.min_latitude > 30:
             raise InvalidQueryError("geofence latitude span cannot exceed 30 degrees")
+        if len(self._repository.list_geofences(limit=50)) >= 50:
+            raise ConflictError("maximum number of stored geofences (50) reached")
         return self._repository.create_geofence(command)
 
     def delete_geofence(self, geofence_id: UUID) -> None:

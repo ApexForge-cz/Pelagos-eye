@@ -1,10 +1,11 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from oceanscope_api.core.auth import can_force_refresh
 from oceanscope_api.db.session import get_session
 from oceanscope_api.fintraffic.service import (
     FintrafficAisService,
@@ -76,12 +77,14 @@ def get_fintraffic_dependency() -> FintrafficAisService:
 
 @router.get("/fintraffic", response_model=FintrafficSnapshotResponse)
 def get_fintraffic_live_ais(
+    request: Request,
     service: Annotated[FintrafficAisService, Depends(get_fintraffic_dependency)],
     refresh: bool = False,
     limit: Annotated[int, Query(ge=1, le=1000)] = 400,
 ) -> FintrafficSnapshotResponse:
     """Return official keyless Fintraffic live Baltic/Finland AIS vessels and active port calls."""
-    snapshot = service.get_snapshot(force_refresh=refresh, limit=limit)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ais:fintraffic")
+    snapshot = service.get_snapshot(force_refresh=force_refresh, limit=limit)
     return FintrafficSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -155,15 +158,17 @@ class RealShipVoyagesResponse(BaseModel):
 
 @router.get("/voyages", response_model=RealShipVoyagesResponse)
 def get_real_ship_voyages(
+    request: Request,
     service: Annotated[FintrafficAisService, Depends(get_fintraffic_dependency)],
     session: Annotated[Session, Depends(get_session)],
     refresh: bool = False,
 ) -> RealShipVoyagesResponse:
     """Return real active single-ship multi-port voyages joined with UN/LOCODE ports."""
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ais:voyages")
     snapshot = build_real_ship_voyages_snapshot(
         fintraffic_service=service,
         session=session,
-        force_refresh=refresh,
+        force_refresh=force_refresh,
     )
     return RealShipVoyagesResponse(
         generated_at=snapshot.generated_at,

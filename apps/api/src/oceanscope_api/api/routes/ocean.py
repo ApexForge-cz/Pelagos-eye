@@ -2,10 +2,11 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from oceanscope_api.core.auth import can_force_refresh
 from oceanscope_api.db.session import get_session
 from oceanscope_api.hazards.eonet import NasaEonetService, get_eonet_service
 from oceanscope_api.ocean.buoys import NoaaNdbcBuoyService, get_ndbc_buoy_service
@@ -223,11 +224,13 @@ def get_weather_field_dependency() -> MarineWeatherFieldService:
 
 @router.get("/weather-field", response_model=WeatherFieldResponse)
 def get_weather_field(
+    request: Request,
     service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
     refresh: bool = False,
 ) -> WeatherFieldResponse:
     """Return real Open-Meteo marine wind, wave, and ocean current vectors for 18 global lanes."""
-    snapshot = service.get_weather_field(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ocean:weather-field")
+    snapshot = service.get_weather_field(force_refresh=force_refresh)
     return WeatherFieldResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -303,11 +306,13 @@ class GlobalWeatherGridResponse(BaseModel):
 
 @router.get("/global-grid", response_model=GlobalWeatherGridResponse)
 def get_global_weather_grid(
+    request: Request,
     service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
     refresh: bool = False,
 ) -> GlobalWeatherGridResponse:
     """Return a uniform 9x18 global Open-Meteo temperature, wind, and ocean current grid."""
-    snapshot = service.get_global_grid(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ocean:global-grid")
+    snapshot = service.get_global_grid(force_refresh=force_refresh)
     return GlobalWeatherGridResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -419,11 +424,13 @@ def get_submarine_cable_dependency() -> SubmarineCableService:
 
 @router.get("/submarine-cables", response_model=SubmarineCablesResponse)
 def get_submarine_cables(
+    request: Request,
     service: Annotated[SubmarineCableService, Depends(get_submarine_cable_dependency)],
     refresh: bool = False,
 ) -> SubmarineCablesResponse:
     """Return downsampled official TeleGeography global submarine fiber-optic cables."""
-    snapshot = service.get_cables(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ocean:submarine-cables")
+    snapshot = service.get_cables(force_refresh=force_refresh)
     return SubmarineCablesResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -478,11 +485,13 @@ def get_ndbc_buoy_dependency() -> NoaaNdbcBuoyService:
 
 @router.get("/buoys", response_model=NdbcBuoysSnapshotResponse)
 def get_live_ndbc_buoys(
+    request: Request,
     service: Annotated[NoaaNdbcBuoyService, Depends(get_ndbc_buoy_dependency)],
     refresh: bool = False,
 ) -> NdbcBuoysSnapshotResponse:
     """Return live in-situ NOAA NDBC physical ocean buoy measurements."""
-    snapshot = service.get_buoys(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="ocean:buoys")
+    snapshot = service.get_buoys(force_refresh=force_refresh)
     return NdbcBuoysSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -567,8 +576,8 @@ def get_route_plan(
     from_lon: Annotated[float, Query(ge=-180, le=180)],
     to_lat: Annotated[float, Query(ge=-90, le=90)],
     to_lon: Annotated[float, Query(ge=-180, le=180)],
-    from_label: str | None = None,
-    to_label: str | None = None,
+    from_label: Annotated[str | None, Query(max_length=120)] = None,
+    to_label: Annotated[str | None, Query(max_length=120)] = None,
     speed_kn: Annotated[float, Query(ge=5, le=40)] = 18.0,
 ) -> RoutePlanResponse:
     """Compute a WGS 84 great-circle reference route with ETA and corridor weather/risk screen."""

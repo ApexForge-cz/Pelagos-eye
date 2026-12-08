@@ -15,8 +15,12 @@ $pgContainer = 'oceanscope-preview-pg'
 $redisContainer = 'oceanscope-preview-redis'
 $pgPort = 15434
 $redisPort = 16380
-$dbUrl = "postgresql+psycopg://oceanscope:local_preview_pw@127.0.0.1:$pgPort/oceanscope"
+$pgPassword = if ($env:OCEANSCOPE_LOCAL_PG_PASSWORD) { $env:OCEANSCOPE_LOCAL_PG_PASSWORD } else { 'local_preview_pw' }
+$dbUrl = "postgresql+psycopg://oceanscope:${pgPassword}@127.0.0.1:$pgPort/oceanscope"
 $redisUrl = "redis://127.0.0.1:$redisPort/0"
+$repoRootEscaped = $repoRoot.Replace("'", "''")
+$dbUrlEscaped = $dbUrl.Replace("'", "''")
+$redisUrlEscaped = $redisUrl.Replace("'", "''")
 
 function Write-Banner {
     Write-Host ''
@@ -76,44 +80,57 @@ function Ensure-DockerRunning {
     throw 'Docker Desktop is not running or not installed.'
 }
 
+function Wait-PostgresReady {
+    for ($i = 0; $i -lt 30; $i++) {
+        $ready = Invoke-NativeQuiet 'docker' @('exec', $pgContainer, 'pg_isready', '-U', 'oceanscope', '-d', 'oceanscope')
+        if ($ready.Code -eq 0) { return }
+        Start-Sleep -Seconds 1
+    }
+    throw "PostGIS container '$pgContainer' did not become ready within 30s."
+}
+
 function Ensure-DataInfra {
     Write-Step '2/6' 'Ensuring PostGIS & Redis containers (preserving existing data)...'
     $pgState = Invoke-NativeQuiet 'docker' @('inspect', '-f', '{{.State.Running}}', $pgContainer)
     if ($pgState.Code -ne 0) {
-        $null = Invoke-NativeQuiet 'docker' @(
+        $pgRun = Invoke-NativeQuiet 'docker' @(
             'run', '-d', '--name', $pgContainer,
             '-p', "127.0.0.1:${pgPort}:5432",
+            '-v', 'oceanscope_preview_pgdata:/var/lib/postgresql/data',
             '-e', 'POSTGRES_USER=oceanscope',
-            '-e', 'POSTGRES_PASSWORD=local_preview_pw',
+            '-e', "POSTGRES_PASSWORD=$pgPassword",
             '-e', 'POSTGRES_DB=oceanscope',
             'postgis/postgis:17-3.5-alpine'
         )
-        Start-Sleep -Seconds 4
-        for ($i = 0; $i -lt 25; $i++) {
-            $ready = Invoke-NativeQuiet 'docker' @('exec', $pgContainer, 'psql', '-U', 'oceanscope', '-d', 'oceanscope', '-c', 'SELECT 1')
-            if ($ready.Code -eq 0) { break }
-            Start-Sleep -Seconds 1
-        }
+        if ($pgRun.Code -ne 0) { throw "Failed to create PostGIS container: $($pgRun.Output)" }
+        Wait-PostgresReady
         # Seed from existing compose DB if present (non-destructive read-only dump)
         $origPg = Invoke-NativeQuiet 'docker' @('inspect', '-f', '{{.State.Running}}', 'oceanscope-postgres-1')
         if ($origPg.Code -eq 0 -and $origPg.Output -eq 'true') {
             Write-Host '      [INFO] Cloning existing real datasets from oceanscope-postgres-1...' -ForegroundColor DarkCyan
             cmd /c "docker exec oceanscope-postgres-1 pg_dump -U oceanscope -d oceanscope --no-owner --no-privileges | docker exec -i $pgContainer psql -U oceanscope -d oceanscope >nul 2>&1"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host '      [WARN] Could not clone existing database dump; continuing with fresh schema.' -ForegroundColor Yellow
+            }
         }
     } elseif ($pgState.Output -ne 'true') {
-        $null = Invoke-NativeQuiet 'docker' @('start', $pgContainer)
-        Start-Sleep -Seconds 3
+        $pgStart = Invoke-NativeQuiet 'docker' @('start', $pgContainer)
+        if ($pgStart.Code -ne 0) { throw "Failed to start PostGIS container: $($pgStart.Output)" }
+        Wait-PostgresReady
     }
 
     $redisState = Invoke-NativeQuiet 'docker' @('inspect', '-f', '{{.State.Running}}', $redisContainer)
     if ($redisState.Code -ne 0) {
-        $null = Invoke-NativeQuiet 'docker' @(
+        $redisRun = Invoke-NativeQuiet 'docker' @(
             'run', '-d', '--name', $redisContainer,
             '-p', "127.0.0.1:${redisPort}:6379",
-            'redis:8.2-alpine'
+            '-v', 'oceanscope_preview_redisdata:/data',
+            'redis:8.2-alpine', 'redis-server', '--appendonly', 'yes'
         )
+        if ($redisRun.Code -ne 0) { throw "Failed to create Redis container: $($redisRun.Output)" }
     } elseif ($redisState.Output -ne 'true') {
-        $null = Invoke-NativeQuiet 'docker' @('start', $redisContainer)
+        $redisStart = Invoke-NativeQuiet 'docker' @('start', $redisContainer)
+        if ($redisStart.Code -ne 0) { throw "Failed to start Redis container: $($redisStart.Output)" }
     }
     Write-Host "      [OK] PostGIS (:$pgPort) & Redis (:$redisPort) ready." -ForegroundColor Green
 }
@@ -196,29 +213,33 @@ function Start-Services {
         $apiLog = Join-Path $runtimeDir 'api.log'
         $apiErr = Join-Path $runtimeDir 'api.err.log'
         @"
-`$envFile = Join-Path '$repoRoot' '.env'
+`$envFile = Join-Path '$repoRootEscaped' '.env'
 if (Test-Path -LiteralPath `$envFile) {
-  Get-Content `$envFile | Where-Object { `$_ -match '^PELYR_API_KEY=' } | ForEach-Object {
+  Get-Content -LiteralPath `$envFile | Where-Object { `$_ -match '^\s*(PELYR_API_KEY|OCEANSCOPE_OPERATOR_TOKEN)=' } | ForEach-Object {
     `$p = `$_ -split '=', 2
-    if (`$p.Length -eq 2 -and `$p[1].Trim()) { `$env:PELYR_API_KEY = `$p[1].Trim() }
+    if (`$p.Length -eq 2) {
+      `$k = `$p[0].Trim()
+      `$v = `$p[1].Trim().Trim('"').Trim("'")
+      if (`$v) { [Environment]::SetEnvironmentVariable(`$k, `$v, 'Process') }
+    }
   }
 }
 `$env:OCEANSCOPE_ENVIRONMENT = 'development'
-`$env:OCEANSCOPE_DATABASE_URL = '$dbUrl'
-`$env:OCEANSCOPE_REDIS_URL = '$redisUrl'
+`$env:OCEANSCOPE_DATABASE_URL = '$dbUrlEscaped'
+`$env:OCEANSCOPE_REDIS_URL = '$redisUrlEscaped'
 `$env:OCEANSCOPE_CORS_ORIGINS = 'http://localhost:$webPort,http://127.0.0.1:$webPort'
 `$env:OCEANSCOPE_LIVE_AIS_ORIGINS = 'http://localhost:$webPort,http://127.0.0.1:$webPort'
-Set-Location (Join-Path '$repoRoot' 'apps\api')
+Set-Location -LiteralPath (Join-Path '$repoRootEscaped' 'apps\api')
 & '.venv\Scripts\uvicorn.exe' oceanscope_api.main:app --host 127.0.0.1 --port $apiPort
 "@ | Set-Content -LiteralPath $apiScript -Encoding UTF8
-        $pApi = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $apiScript) -WindowStyle Hidden -RedirectStandardOutput $apiLog -RedirectStandardError $apiErr -PassThru
+        $pApi = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$apiScript`"") -WindowStyle Hidden -RedirectStandardOutput $apiLog -RedirectStandardError $apiErr -PassThru
         Set-Content -LiteralPath (Join-Path $runtimeDir 'api.pid') -Value $pApi.Id
     }
 
     $webModules = Join-Path $repoRoot 'node_modules'
     if (-not (Test-Path -LiteralPath $webModules)) {
         Write-Host '      [INFO] Installing frontend dependencies (npm ci)...' -ForegroundColor Yellow
-        Push-Location $repoRoot
+        Push-Location -LiteralPath $repoRoot
         try { npm ci } finally { Pop-Location }
     }
 
@@ -228,10 +249,10 @@ Set-Location (Join-Path '$repoRoot' 'apps\api')
         $webErr = Join-Path $runtimeDir 'web.err.log'
         @"
 `$env:VITE_API_PROXY_TARGET = 'http://127.0.0.1:$apiPort'
-Set-Location '$repoRoot'
+Set-Location -LiteralPath '$repoRootEscaped'
 npm run dev --workspace @oceanscope/web -- --host 127.0.0.1 --port $webPort --strictPort
 "@ | Set-Content -LiteralPath $webScript -Encoding UTF8
-        $pWeb = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $webScript) -WindowStyle Hidden -RedirectStandardOutput $webLog -RedirectStandardError $webErr -PassThru
+        $pWeb = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$webScript`"") -WindowStyle Hidden -RedirectStandardOutput $webLog -RedirectStandardError $webErr -PassThru
         Set-Content -LiteralPath (Join-Path $runtimeDir 'web.pid') -Value $pWeb.Id
     }
 
@@ -275,6 +296,16 @@ try {
         }
         'Stop' {
             Write-Step 'STOP' 'Stopping OceanScope backend & frontend safely (data preserved)...'
+            foreach ($pidName in @('web.pid', 'api.pid')) {
+                $pidFile = Join-Path $runtimeDir $pidName
+                if (Test-Path -LiteralPath $pidFile) {
+                    $rawPid = (Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+                    if ($rawPid -match '^\d+$') {
+                        $null = Invoke-NativeQuiet 'taskkill.exe' @('/PID', $rawPid, '/T', '/F')
+                    }
+                    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+                }
+            }
             Stop-ListeningPort $webPort
             Stop-ListeningPort $apiPort
             $null = Invoke-NativeQuiet 'docker' @('stop', $pgContainer, $redisContainer)

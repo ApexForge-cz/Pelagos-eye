@@ -22,14 +22,29 @@ services:
 
   redis:
     image: redis:8.2-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      OCEANSCOPE_REDIS_PASSWORD: ${OCEANSCOPE_REDIS_PASSWORD:-}
+    command:
+      [
+        "sh",
+        "-c",
+        "if [ -n \"$OCEANSCOPE_REDIS_PASSWORD\" ]; then exec redis-server --appendonly yes --requirepass \"$OCEANSCOPE_REDIS_PASSWORD\"; else exec redis-server --appendonly yes; fi",
+      ]
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        [
+          "CMD-SHELL",
+          "if [ -n \"$OCEANSCOPE_REDIS_PASSWORD\" ]; then redis-cli -a \"$OCEANSCOPE_REDIS_PASSWORD\" ping; else redis-cli ping; fi",
+        ]
       interval: 5s
       timeout: 3s
       retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
   api:
@@ -37,14 +52,19 @@ services:
       context: ..
       dockerfile: infra/api.Dockerfile
     environment:
-      OCEANSCOPE_ENVIRONMENT: development
-      OCEANSCOPE_LOG_LEVEL: INFO
+      OCEANSCOPE_ENVIRONMENT: ${OCEANSCOPE_ENVIRONMENT:-development}
+      OCEANSCOPE_LOG_LEVEL: ${OCEANSCOPE_LOG_LEVEL:-INFO}
       OCEANSCOPE_DATABASE_URL: ${OCEANSCOPE_DATABASE_URL:?Set OCEANSCOPE_DATABASE_URL}
       OCEANSCOPE_REDIS_URL: ${OCEANSCOPE_REDIS_URL:?Set OCEANSCOPE_REDIS_URL}
       OCEANSCOPE_CORS_ORIGINS: ${OCEANSCOPE_CORS_ORIGINS:?Set OCEANSCOPE_CORS_ORIGINS}
+      OCEANSCOPE_OPERATOR_TOKEN: ${OCEANSCOPE_OPERATOR_TOKEN:-}
       # Fixed local demo origins; do not inherit the source-only .env example.
       OCEANSCOPE_LIVE_AIS_ORIGINS: http://localhost:4173,http://localhost:5173
       PELYR_API_KEY: ${PELYR_API_KEY:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Nginx connects over real loopback in this development-only shared namespace.
     # Forwarded addresses remain headers, not authority for the loopback guard.
     command:
@@ -86,6 +106,10 @@ services:
     # Keep the existing backend loopback-only policy without trusting bridge IPs.
     # Publish this namespace's Web port on api, the namespace owner, above.
     network_mode: service:api
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       api:
         condition: service_healthy

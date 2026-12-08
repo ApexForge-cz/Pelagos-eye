@@ -389,7 +389,11 @@ export async function updateRiskReview(
   try {
     const response = await fetch(`/risk/indicators/${encodeURIComponent(indicatorId)}/review`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-OceanScope-Request': '1',
+      },
       body: JSON.stringify(payload),
     })
     return response.ok
@@ -414,7 +418,11 @@ export async function createGeofence(payload: {
   try {
     const response = await fetch('/risk/geofences', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-OceanScope-Request': '1',
+      },
       body: JSON.stringify(payload),
     })
     if (!response.ok) return null
@@ -428,6 +436,7 @@ export async function deleteGeofence(geofenceId: string): Promise<boolean> {
   try {
     const response = await fetch(`/risk/geofences/${encodeURIComponent(geofenceId)}`, {
       method: 'DELETE',
+      headers: { 'X-OceanScope-Request': '1' },
     })
     return response.ok
   } catch {

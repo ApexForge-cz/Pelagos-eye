@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from oceanscope_api.fintraffic.service import (
@@ -14,6 +13,7 @@ from oceanscope_api.fintraffic.service import (
     FintrafficPortCallRecord,
     FintrafficVesselRecord,
 )
+from oceanscope_api.ports.repository import SqlAlchemyPortRepository
 
 VOYAGES_ATTRIBUTION = (
     f"{FINTRAFFIC_ATTRIBUTION}; port stop coordinates from UNECE UN/LOCODE public catalog."
@@ -122,19 +122,7 @@ def _resolve_port_coordinates(
 ) -> dict[str, tuple[str, str, float, float]]:
     if not codes:
         return {}
-    stmt = text(
-        "SELECT un_locode, name, country_code, latitude, longitude "
-        "FROM port_source_record "
-        "WHERE un_locode = ANY(:codes) "
-        "AND latitude IS NOT NULL AND longitude IS NOT NULL"
-    )
-    rows = session.execute(stmt, {"codes": sorted(codes)}).fetchall()
-    resolved: dict[str, tuple[str, str, float, float]] = {}
-    for row in rows:
-        code = str(row[0]).strip().upper()
-        if code and code not in resolved:
-            resolved[code] = (str(row[1]), str(row[2]), float(row[3]), float(row[4]))
-    return resolved
+    return SqlAlchemyPortRepository(session).resolve_public_un_locodes(codes)
 
 
 def build_real_ship_voyages_snapshot(

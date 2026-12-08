@@ -1,9 +1,10 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
+from oceanscope_api.core.auth import can_force_refresh
 from oceanscope_api.hazards.eonet import NasaEonetService, get_eonet_service
 from oceanscope_api.hazards.gdacs import GdacsHazardService, get_gdacs_hazard_service
 
@@ -64,11 +65,13 @@ def get_gdacs_dependency() -> GdacsHazardService:
 
 @router.get("/gdacs", response_model=GdacsHazardSnapshotResponse)
 def get_gdacs_hazards(
+    request: Request,
     service: Annotated[GdacsHazardService, Depends(get_gdacs_dependency)],
     refresh: bool = False,
 ) -> GdacsHazardSnapshotResponse:
     """Return active global GDACS tropical cyclones, tsunamis, volcanoes, and flood alerts."""
-    snapshot = service.get_active_hazards(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="hazards:gdacs")
+    snapshot = service.get_active_hazards(force_refresh=force_refresh)
     return GdacsHazardSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,
@@ -134,11 +137,13 @@ def get_eonet_dependency() -> NasaEonetService:
 
 @router.get("/eonet", response_model=EonetSnapshotResponse)
 def get_nasa_eonet_events(
+    request: Request,
     service: Annotated[NasaEonetService, Depends(get_eonet_dependency)],
     refresh: bool = False,
 ) -> EonetSnapshotResponse:
     """Return open global NASA EONET natural events (icebergs, volcanoes, storms, wildfires)."""
-    snapshot = service.get_events(force_refresh=refresh)
+    force_refresh = refresh and can_force_refresh(request, cooldown_key="hazards:eonet")
+    snapshot = service.get_events(force_refresh=force_refresh)
     return EonetSnapshotResponse(
         generated_at=snapshot.generated_at,
         retrieved_at=snapshot.retrieved_at,

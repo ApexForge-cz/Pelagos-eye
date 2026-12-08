@@ -22,7 +22,7 @@ from oceanscope_api.api.routes.space import router as space_router
 from oceanscope_api.api.routes.system import router as system_router
 from oceanscope_api.core.errors import install_exception_handlers
 from oceanscope_api.core.logging import CorrelationIdMiddleware, configure_logging
-from oceanscope_api.core.security import SecurityHeadersMiddleware
+from oceanscope_api.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from oceanscope_api.core.settings import Settings, get_settings
 from oceanscope_api.live_ais.gateway import LiveAisGateway
 from oceanscope_api.live_ais.worker import PelyrWorker
@@ -61,15 +61,20 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 def create_app(*, settings: Settings | None = None) -> FastAPI:
     selected_settings = settings or get_settings()
+    docs_enabled = selected_settings.environment != "production"
     application = FastAPI(
         title="OceanScope API",
         summary="Engineering foundation for OceanScope",
         version=__version__,
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
     application.state.settings = selected_settings
-    application.add_middleware(CorrelationIdMiddleware)
+    application.add_middleware(RateLimitMiddleware)
     application.add_middleware(SecurityHeadersMiddleware)
+    application.add_middleware(CorrelationIdMiddleware)
 
     if selected_settings.cors_origin_list:
         application.add_middleware(
@@ -77,7 +82,13 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
             allow_origins=selected_settings.cors_origin_list,
             allow_credentials=False,
             allow_methods=["GET", "POST", "PATCH", "DELETE"],
-            allow_headers=["Content-Type", "X-Correlation-ID"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Correlation-ID",
+                "X-OceanScope-Operator-Token",
+                "X-OceanScope-Request",
+            ],
         )
 
     install_exception_handlers(application)

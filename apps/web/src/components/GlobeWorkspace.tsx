@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import {
   Activity,
   Anchor,
+  CloudLightning,
   Compass,
   Eye,
   Globe2,
@@ -9,6 +10,8 @@ import {
   MapPin,
   Minimize2,
   Mountain,
+  Navigation,
+  Plane,
   RotateCcw,
   Route,
   Ship,
@@ -52,7 +55,9 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 
 import type { VesselTrack } from '../api/analytics'
+import type { LiveAircraftRecord } from '../api/aviation'
 import type { LiveAisPosition } from '../api/liveAis'
+import type { FintrafficVessel, GdacsHazardEvent, MaritimeCorridor } from '../api/maritimeLive'
 import type {
   EarthquakeRecord,
   GlobalWeatherGridData,
@@ -60,12 +65,20 @@ import type {
   ViewportBounds,
   WeatherFieldStation,
 } from '../api/spatial'
+import { buildAviationFlightsGroup, type FlightArcPulse } from './globeAviationLayer'
 import { buildGlobalFieldTexture, EARTH_MODES, type EarthLayerMode } from './globeFieldTextures'
 import {
   AnimatedGlobeStreamlines,
   sampleGlobalGridPoint,
   type HoverMeteoSample,
 } from './globeFlowField'
+import {
+  buildFintrafficVesselsGroup,
+  buildGdacsHazardsGroup,
+  buildMaritimeCorridorsGroup,
+  type CorridorPulse,
+  type CycloneVortex,
+} from './globeMaritimeOverlays'
 import type { MapSelection } from './MapWorkspace'
 
 export type { EarthLayerMode }
@@ -104,6 +117,20 @@ interface GlobeWorkspaceProps {
   onToggleMinimalMode?: () => void
   historyTracks?: VesselTrack[]
   liveVessels?: LiveAisPosition[]
+  flights?: LiveAircraftRecord[]
+  flightsVisible?: boolean
+  onToggleFlights?: () => void
+  onFlightSelection?: (flight: LiveAircraftRecord) => void
+  hazards?: GdacsHazardEvent[]
+  hazardsVisible?: boolean
+  onToggleHazards?: () => void
+  onHazardSelection?: (hazard: GdacsHazardEvent) => void
+  fintrafficVessels?: FintrafficVessel[]
+  onFintrafficVesselSelection?: (vessel: FintrafficVessel) => void
+  corridors?: MaritimeCorridor[]
+  corridorsVisible?: boolean
+  onToggleCorridors?: () => void
+  onCorridorSelection?: (corridor: MaritimeCorridor) => void
   cameraTarget?: CameraTarget | null
   onFeedback?: (message: string, tone?: 'default' | 'teal' | 'coral' | 'emerald') => void
 }
@@ -121,10 +148,12 @@ interface ProjectedLabel {
   id: string
   text: string
   subtext: string
-  tone: 'coverage' | 'port' | 'earthquake' | 'weather'
+  tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight'
   lon: number
   lat: number
   selection?: MapSelection
+  hazard?: GdacsHazardEvent
+  flight?: LiveAircraftRecord
   x: number
   y: number
 }
@@ -193,6 +222,20 @@ export function GlobeWorkspace({
   onToggleMinimalMode,
   historyTracks = [],
   liveVessels = [],
+  flights = [],
+  flightsVisible = true,
+  onToggleFlights,
+  onFlightSelection,
+  hazards = [],
+  hazardsVisible = true,
+  onToggleHazards,
+  onHazardSelection,
+  fintrafficVessels = [],
+  onFintrafficVesselSelection,
+  corridors = [],
+  corridorsVisible = true,
+  onToggleCorridors,
+  onCorridorSelection,
   cameraTarget = null,
   onFeedback,
 }: GlobeWorkspaceProps) {
@@ -207,6 +250,13 @@ export function GlobeWorkspace({
   const streamlinesRef = useRef<AnimatedGlobeStreamlines | null>(null)
   const seismicRingsRef = useRef<Array<{ mesh: Line; phase: number }>>([])
   const trackPulsesRef = useRef<Array<{ dot: Mesh; pts: Vector3[]; phase: number }>>([])
+  const aviationGroupRef = useRef<Group | null>(null)
+  const flightPulsesRef = useRef<FlightArcPulse[]>([])
+  const corridorsGroupRef = useRef<Group | null>(null)
+  const corridorPulsesRef = useRef<CorridorPulse[]>([])
+  const hazardsGroupRef = useRef<Group | null>(null)
+  const cycloneVorticesRef = useRef<CycloneVortex[]>([])
+  const fintrafficGroupRef = useRef<Group | null>(null)
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -218,7 +268,15 @@ export function GlobeWorkspace({
   const controlsRef = useRef<OrbitControls | null>(null)
   const desiredCameraPosRef = useRef<Vector3 | null>(null)
   const globalGridRef = useRef<GlobalWeatherGridData | null>(globalGrid)
-  const callbacksRef = useRef({ onSelection, onVesselSelection, onUnavailable })
+  const callbacksRef = useRef({
+    onSelection,
+    onVesselSelection,
+    onFlightSelection,
+    onHazardSelection,
+    onFintrafficVesselSelection,
+    onCorridorSelection,
+    onUnavailable,
+  })
   const recordsRef = useRef({
     ports,
     earthquakes,
@@ -228,6 +286,13 @@ export function GlobeWorkspace({
     weatherVisible,
     vesselsVisible,
     liveVessels,
+    flights,
+    flightsVisible,
+    hazards,
+    hazardsVisible,
+    fintrafficVessels,
+    corridors,
+    corridorsVisible,
   })
   const tracksDataRef = useRef({ historyTracks, showTracks: true })
   const inspectMarineRef = useRef(inspectMarine)
@@ -254,8 +319,24 @@ export function GlobeWorkspace({
   const [projectedLabels, setProjectedLabels] = useState<ProjectedLabel[]>([])
 
   useEffect(() => {
-    callbacksRef.current = { onSelection, onVesselSelection, onUnavailable }
-  }, [onSelection, onVesselSelection, onUnavailable])
+    callbacksRef.current = {
+      onSelection,
+      onVesselSelection,
+      onFlightSelection,
+      onHazardSelection,
+      onFintrafficVesselSelection,
+      onCorridorSelection,
+      onUnavailable,
+    }
+  }, [
+    onCorridorSelection,
+    onFintrafficVesselSelection,
+    onFlightSelection,
+    onHazardSelection,
+    onSelection,
+    onUnavailable,
+    onVesselSelection,
+  ])
 
   useEffect(() => {
     recordsRef.current = {
@@ -267,14 +348,28 @@ export function GlobeWorkspace({
       weatherVisible,
       vesselsVisible,
       liveVessels,
+      flights,
+      flightsVisible,
+      hazards,
+      hazardsVisible,
+      fintrafficVessels,
+      corridors,
+      corridorsVisible,
     }
     if (sceneRef.current && globeRef.current) {
       seismicRingsRef.current = replaceMarkers(globeRef.current, markersRef, recordsRef.current)
       replaceWeatherVectors(globeRef.current, weatherGroupRef, weatherStations, weatherVisible)
     }
   }, [
+    corridors,
+    corridorsVisible,
     earthquakes,
     earthquakesVisible,
+    fintrafficVessels,
+    flights,
+    flightsVisible,
+    hazards,
+    hazardsVisible,
     liveVessels,
     ports,
     portsVisible,
@@ -282,6 +377,65 @@ export function GlobeWorkspace({
     weatherStations,
     weatherVisible,
   ])
+
+  // Sync isolated 3D live aviation flight arcs
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (aviationGroupRef.current) {
+      globe.remove(aviationGroupRef.current)
+      disposeObject(aviationGroupRef.current)
+      aviationGroupRef.current = null
+    }
+    const built = buildAviationFlightsGroup(flights, flightsVisible)
+    globe.add(built.group)
+    aviationGroupRef.current = built.group
+    flightPulsesRef.current = built.pulses
+  }, [flights, flightsVisible])
+
+  // Sync reference global maritime corridors
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (corridorsGroupRef.current) {
+      globe.remove(corridorsGroupRef.current)
+      disposeObject(corridorsGroupRef.current)
+      corridorsGroupRef.current = null
+    }
+    const built = buildMaritimeCorridorsGroup(corridors, corridorsVisible)
+    globe.add(built.group)
+    corridorsGroupRef.current = built.group
+    corridorPulsesRef.current = built.pulses
+  }, [corridors, corridorsVisible])
+
+  // Sync GDACS global tropical cyclones & multi-hazard alerts
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (hazardsGroupRef.current) {
+      globe.remove(hazardsGroupRef.current)
+      disposeObject(hazardsGroupRef.current)
+      hazardsGroupRef.current = null
+    }
+    const built = buildGdacsHazardsGroup(hazards, hazardsVisible)
+    globe.add(built.group)
+    hazardsGroupRef.current = built.group
+    cycloneVorticesRef.current = built.vortices
+  }, [hazards, hazardsVisible])
+
+  // Sync Fintraffic keyless Baltic/Finland live AIS vessels
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (fintrafficGroupRef.current) {
+      globe.remove(fintrafficGroupRef.current)
+      disposeObject(fintrafficGroupRef.current)
+      fintrafficGroupRef.current = null
+    }
+    const group = buildFintrafficVesselsGroup(fintrafficVessels, vesselsVisible)
+    globe.add(group)
+    fintrafficGroupRef.current = group
+  }, [fintrafficVessels, vesselsVisible])
 
   // Sync 5-mode Global Earth Shader + GPU Heatmap + Animated Ocean Current / Wind Streamlines
   useEffect(() => {
@@ -693,6 +847,36 @@ export function GlobeWorkspace({
       tracksDataRef.current.historyTracks,
       tracksDataRef.current.showTracks,
     )
+    const initAv = buildAviationFlightsGroup(
+      recordsRef.current.flights,
+      recordsRef.current.flightsVisible,
+    )
+    globe.add(initAv.group)
+    aviationGroupRef.current = initAv.group
+    flightPulsesRef.current = initAv.pulses
+
+    const initCorr = buildMaritimeCorridorsGroup(
+      recordsRef.current.corridors,
+      recordsRef.current.corridorsVisible,
+    )
+    globe.add(initCorr.group)
+    corridorsGroupRef.current = initCorr.group
+    corridorPulsesRef.current = initCorr.pulses
+
+    const initHaz = buildGdacsHazardsGroup(
+      recordsRef.current.hazards,
+      recordsRef.current.hazardsVisible,
+    )
+    globe.add(initHaz.group)
+    hazardsGroupRef.current = initHaz.group
+    cycloneVorticesRef.current = initHaz.vortices
+
+    const initFt = buildFintrafficVesselsGroup(
+      recordsRef.current.fintrafficVessels,
+      recordsRef.current.vesselsVisible,
+    )
+    globe.add(initFt)
+    fintrafficGroupRef.current = initFt
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
@@ -754,6 +938,10 @@ export function GlobeWorkspace({
       const targets: Object3D[] = [
         ...(markersRef.current?.children ?? []),
         ...(weatherGroupRef.current?.children ?? []),
+        ...(hazardsGroupRef.current?.children ?? []),
+        ...(aviationGroupRef.current?.children ?? []),
+        ...(fintrafficGroupRef.current?.children ?? []),
+        ...(corridorsGroupRef.current?.children ?? []),
       ]
       return firstSelectable(raycaster.intersectObjects(targets, true))
     }
@@ -806,6 +994,26 @@ export function GlobeWorkspace({
       }
       setPointer(event)
       const hitObj = intersectSelectable()
+      const flight = hitObj?.userData.flight as LiveAircraftRecord | undefined
+      if (flight) {
+        callbacksRef.current.onFlightSelection?.(flight)
+        return
+      }
+      const hazard = hitObj?.userData.hazard as GdacsHazardEvent | undefined
+      if (hazard) {
+        callbacksRef.current.onHazardSelection?.(hazard)
+        return
+      }
+      const ftVessel = hitObj?.userData.fintrafficVessel as FintrafficVessel | undefined
+      if (ftVessel) {
+        callbacksRef.current.onFintrafficVesselSelection?.(ftVessel)
+        return
+      }
+      const corridor = hitObj?.userData.corridor as MaritimeCorridor | undefined
+      if (corridor) {
+        callbacksRef.current.onCorridorSelection?.(corridor)
+        return
+      }
       const vessel = hitObj?.userData.vessel as LiveAisPosition | undefined
       if (vessel) {
         callbacksRef.current.onVesselSelection?.(vessel)
@@ -884,6 +1092,23 @@ export function GlobeWorkspace({
           const i1 = Math.min(pulse.pts.length - 1, i0 + 1)
           pulse.dot.position.lerpVectors(pulse.pts[i0]!, pulse.pts[i1]!, t - i0)
         }
+        for (const fPulse of flightPulsesRef.current) {
+          if (fPulse.pts.length < 2) continue
+          const t = ((elapsedSec * fPulse.speed + fPulse.phase) % 1) * (fPulse.pts.length - 1)
+          const i0 = Math.floor(t)
+          const i1 = Math.min(fPulse.pts.length - 1, i0 + 1)
+          fPulse.dot.position.lerpVectors(fPulse.pts[i0]!, fPulse.pts[i1]!, t - i0)
+        }
+        for (const cPulse of corridorPulsesRef.current) {
+          if (cPulse.pts.length < 2) continue
+          const t = ((elapsedSec * cPulse.speed + cPulse.phase) % 1) * (cPulse.pts.length - 1)
+          const i0 = Math.floor(t)
+          const i1 = Math.min(cPulse.pts.length - 1, i0 + 1)
+          cPulse.dot.position.lerpVectors(cPulse.pts[i0]!, cPulse.pts[i1]!, t - i0)
+        }
+        for (const vortex of cycloneVorticesRef.current) {
+          vortex.spinner.rotateOnWorldAxis(vortex.axis, vortex.speed * dt)
+        }
       }
 
       if (frameCount % 180 === 0 && earthShaderRef.current) {
@@ -927,6 +1152,13 @@ export function GlobeWorkspace({
       streamlinesRef.current = null
       seismicRingsRef.current = []
       trackPulsesRef.current = []
+      flightPulsesRef.current = []
+      corridorPulsesRef.current = []
+      cycloneVorticesRef.current = []
+      aviationGroupRef.current = null
+      corridorsGroupRef.current = null
+      hazardsGroupRef.current = null
+      fintrafficGroupRef.current = null
       dataTextureRef.current?.dispose()
       dataTextureRef.current = null
       earthShader.dispose()
@@ -1001,7 +1233,11 @@ export function GlobeWorkspace({
               className={`globe-callout is-${item.tone}`}
               style={{ transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
               onClick={() => {
-                if (item.selection) {
+                if (item.flight) {
+                  onFlightSelection?.(item.flight)
+                } else if (item.hazard) {
+                  onHazardSelection?.(item.hazard)
+                } else if (item.selection) {
                   onSelection(item.selection)
                 } else {
                   desiredCameraPosRef.current = lonLatToVector(item.lon, item.lat, 2.15)
@@ -1066,8 +1302,42 @@ export function GlobeWorkspace({
             label="实船"
             tone="emerald"
             active={vesselsVisible}
-            count={liveVessels.length > 0 ? liveVessels.length : undefined}
+            count={
+              liveVessels.length + fintrafficVessels.length > 0
+                ? liveVessels.length + fintrafficVessels.length
+                : undefined
+            }
             onClick={onToggleVessels}
+          />
+        )}
+        {onToggleCorridors && (
+          <GlobePillButton
+            icon={<Navigation size={14} />}
+            label="航道"
+            tone="teal"
+            active={corridorsVisible}
+            count={corridors.length > 0 ? corridors.length : undefined}
+            onClick={onToggleCorridors}
+          />
+        )}
+        {onToggleHazards && (
+          <GlobePillButton
+            icon={<CloudLightning size={14} />}
+            label="灾情"
+            tone="violet"
+            active={hazardsVisible}
+            count={hazards.length > 0 ? hazards.length : undefined}
+            onClick={onToggleHazards}
+          />
+        )}
+        {onToggleFlights && (
+          <GlobePillButton
+            icon={<Plane size={14} />}
+            label="航班"
+            tone="cobalt"
+            active={flightsVisible}
+            count={flights.length > 0 ? flights.length : undefined}
+            onClick={onToggleFlights}
           />
         )}
         <GlobePillButton
@@ -1688,9 +1958,13 @@ function projectLabels(
     ports: PortRecord[]
     earthquakes: EarthquakeRecord[]
     weatherStations: WeatherFieldStation[]
+    flights: LiveAircraftRecord[]
+    hazards: GdacsHazardEvent[]
     portsVisible: boolean
     earthquakesVisible: boolean
     weatherVisible: boolean
+    flightsVisible: boolean
+    hazardsVisible: boolean
   },
   minimalMode: boolean,
 ): ProjectedLabel[] {
@@ -1698,10 +1972,12 @@ function projectLabels(
     id: string
     text: string
     subtext: string
-    tone: 'coverage' | 'port' | 'earthquake' | 'weather'
+    tone: 'coverage' | 'port' | 'earthquake' | 'weather' | 'hazard' | 'flight'
     lon: number
     lat: number
     selection?: MapSelection
+    hazard?: GdacsHazardEvent
+    flight?: LiveAircraftRecord
   }> = [
     ...COVERAGE_ZONES.map((z) => ({
       id: z.id,
@@ -1712,6 +1988,43 @@ function projectLabels(
       lat: (z.south + z.north) / 2,
     })),
   ]
+
+  if (records.hazardsVisible) {
+    for (const haz of records.hazards.slice(0, 3)) {
+      candidates.push({
+        id: `haz-${haz.event_uid}`,
+        text:
+          haz.event_type === 'TC'
+            ? `台风 ${haz.name.replace(/^Tropical Cyclone\s+/i, '')}`
+            : haz.name.slice(0, 16),
+        subtext:
+          haz.severity_value !== null && haz.severity_unit
+            ? `${haz.alert_level} · ${haz.severity_value.toFixed(0)} ${haz.severity_unit}`
+            : `GDACS ${haz.alert_level}`,
+        tone: 'hazard',
+        lon: haz.longitude,
+        lat: haz.latitude,
+        hazard: haz,
+      })
+    }
+  }
+
+  if (records.flightsVisible) {
+    const routed = records.flights.filter((f) => f.route !== null).slice(0, 4)
+    for (const fl of routed) {
+      const oCode = fl.route?.origin_iata ?? fl.route?.origin_icao ?? 'ORIG'
+      const dCode = fl.route?.destination_iata ?? fl.route?.destination_icao ?? 'DEST'
+      candidates.push({
+        id: `fl-${fl.icao_hex}`,
+        text: `${fl.callsign ?? fl.icao_hex} · ${oCode}→${dCode}`,
+        subtext: `${fl.aircraft_type ?? 'ADS-B'} · ${fl.altitude_ft ? `${Math.round(fl.altitude_ft / 100) * 100} ft` : '在飞'}`,
+        tone: 'flight',
+        lon: fl.longitude,
+        lat: fl.latitude,
+        flight: fl,
+      })
+    }
+  }
 
   if (records.earthquakesVisible) {
     const strongest = [...records.earthquakes]
@@ -1956,8 +2269,15 @@ function vectorToLonLat(vector: Vector3) {
 }
 
 function firstSelectable(intersections: Array<{ object: Object3D }>) {
-  return intersections.find(({ object }) => object.userData.selection || object.userData.vessel)
-    ?.object
+  return intersections.find(
+    ({ object }) =>
+      object.userData.selection ||
+      object.userData.vessel ||
+      object.userData.flight ||
+      object.userData.hazard ||
+      object.userData.fintrafficVessel ||
+      object.userData.corridor,
+  )?.object
 }
 
 function disposeObject(object: Object3D) {

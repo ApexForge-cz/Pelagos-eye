@@ -1,0 +1,137 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { MultiDomainInspector } from './MultiDomainInspector'
+
+describe('MultiDomainInspector (TEST DATA)', () => {
+  it('renders isolated live flight telemetry and route endpoints without mixing maritime terms', () => {
+    const onFocus = vi.fn()
+    render(
+      <MultiDomainInspector
+        selection={{
+          kind: 'flight',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA adsb.lol + adsbdb.com',
+          coverage: '9 international hub sectors',
+          flight: {
+            icao_hex: '896ABC',
+            callsign: 'UAE5V',
+            registration: 'A6-EUX',
+            aircraft_type: 'A388',
+            hub_id: 'dubai',
+            hub_name: 'Dubai',
+            latitude: 26.2,
+            longitude: 54.1,
+            altitude_ft: 39000,
+            altitude_m: 11887,
+            ground_speed_kn: 585,
+            track_deg: 112,
+            vertical_rate_fpm: 0,
+            squawk: '1200',
+            seen_seconds: 0.6,
+            route: {
+              callsign_iata: 'EK202',
+              airline_name: 'Emirates',
+              airline_iata: 'EK',
+              airline_icao: 'UAE',
+              origin_iata: 'JFK',
+              origin_icao: 'KJFK',
+              origin_name: 'John F Kennedy Intl',
+              origin_country: 'United States',
+              origin_latitude: 40.64,
+              origin_longitude: -73.78,
+              destination_iata: 'DXB',
+              destination_icao: 'OMDB',
+              destination_name: 'Dubai Intl',
+              destination_country: 'UAE',
+              destination_latitude: 25.25,
+              destination_longitude: 55.36,
+            },
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText(/ISOLATED AVIATION LAYER/)).toBeInTheDocument()
+    expect(screen.getByText(/UAE5V/)).toBeInTheDocument()
+    expect(screen.getByText('JFK')).toBeInTheDocument()
+    expect(screen.getByText('DXB')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '定位飞机位置' }))
+    expect(onFocus).toHaveBeenCalledWith(54.1, 26.2, 'UAE5V', 2.05)
+  })
+
+  it('renders GDACS tropical cyclone details and maritime corridor provenance', () => {
+    const onFocus = vi.fn()
+    const { rerender } = render(
+      <MultiDomainInspector
+        selection={{
+          kind: 'hazard',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA GDACS',
+          hazard: {
+            event_uid: 'gdacs:TC:1001353',
+            event_type: 'TC',
+            event_type_label: 'Tropical Cyclone',
+            event_id: 1001353,
+            episode_id: 23,
+            name: 'Tropical Cyclone BERTRAND-27',
+            alert_level: 'Orange',
+            alert_score: 2,
+            country: null,
+            latitude: -6.2,
+            longitude: 82.3,
+            from_date: '2026-12-03T06:00:00',
+            to_date: '2026-12-08T00:00:00',
+            severity_value: 243,
+            severity_unit: 'km/h',
+            severity_text: 'Intense Tropical Cyclone (243 km/h)',
+            description: null,
+            report_url: 'https://www.gdacs.org/report.aspx?eventid=1001353',
+            track_points: [],
+            impact_polygon: [],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText(/BERTRAND-27/)).toBeInTheDocument()
+    expect(screen.getByText('ORANGE')).toBeInTheDocument()
+
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'corridor',
+          weatherState: 'LIVE',
+          attribution: 'TEST DATA UN/LOCODE + Open-Meteo',
+          corridor: {
+            corridor_id: 'asia-europe-suez',
+            name: '亚欧苏伊士黄金航道',
+            region: '印度洋 / 地中海',
+            origin_locode: 'SGSIN',
+            origin_name: '新加坡港',
+            destination_locode: 'NLRTM',
+            destination_name: '鹿特丹港',
+            chokepoints: ['马六甲海峡', '苏伊士运河'],
+            distance_nm: 8250,
+            waypoints: [
+              { latitude: 1.26, longitude: 103.82 },
+              { latitude: 51.92, longitude: 4.48 },
+            ],
+            nearest_station_name: '马六甲海峡',
+            wind_speed_kn: 14,
+            wave_height_m: 1.4,
+            ocean_current_velocity_kmh: 1.8,
+            sea_state_summary: '风 14 kt · 浪 1.4 m',
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText(/REFERENCE MARITIME CORRIDOR/)).toBeInTheDocument()
+    expect(screen.getByText('MODEL DATA')).toBeInTheDocument()
+    expect(screen.getByText(/8,250/)).toBeInTheDocument()
+  })
+})

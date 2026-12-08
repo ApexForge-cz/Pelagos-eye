@@ -8,8 +8,11 @@ export default defineConfig({
   server: {
     proxy: {
       '/live-ais': { target: apiTarget, ws: true },
+      '/ais': apiTarget,
+      '/aviation': apiTarget,
       '/data': apiTarget,
       '/earthquakes': apiTarget,
+      '/hazards': apiTarget,
       '/history': apiTarget,
       '/intelligence': apiTarget,
       '/ocean': apiTarget,

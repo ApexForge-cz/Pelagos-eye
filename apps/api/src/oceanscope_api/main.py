@@ -6,8 +6,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from oceanscope_api import __version__
+from oceanscope_api.api.routes.aviation import router as aviation_router
 from oceanscope_api.api.routes.data import router as data_router
 from oceanscope_api.api.routes.earthquakes import router as earthquakes_router
+from oceanscope_api.api.routes.fintraffic import router as fintraffic_router
+from oceanscope_api.api.routes.hazards import router as hazards_router
 from oceanscope_api.api.routes.health import router as health_router
 from oceanscope_api.api.routes.history import router as history_router
 from oceanscope_api.api.routes.intelligence import router as intelligence_router
@@ -87,6 +90,9 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     application.include_router(history_router)
     application.include_router(risk_router)
     application.include_router(intelligence_router)
+    application.include_router(aviation_router)
+    application.include_router(hazards_router)
+    application.include_router(fintraffic_router)
     return application
 
 

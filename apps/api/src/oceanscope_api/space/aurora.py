@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -125,9 +126,14 @@ def _parse_aurora_payload(
         try:
             lon_raw = float(item[0])
             lat = float(item[1])
-            prob = round(float(item[2]))
+            prob_raw = float(item[2])
         except (TypeError, ValueError):
             continue
+        if not (math.isfinite(lon_raw) and math.isfinite(lat) and math.isfinite(prob_raw)):
+            continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon_raw <= 360.0):
+            continue
+        prob = max(0, min(100, round(prob_raw)))
         if prob < 6 or abs(lat) < 42.0:
             continue
         lon = lon_raw - 360.0 if lon_raw > 180.0 else lon_raw
@@ -140,17 +146,21 @@ def _parse_aurora_payload(
         )
 
     if len(filtered) > MAX_AURORA_POINTS:
-        # Keep highest-intensity aurora core cells first, then stride evenly across the oval
-        filtered.sort(key=lambda p: (-p.probability, p.latitude, p.longitude))
+        # Uniform float resampling preserves both hemispheres cleanly instead of head truncation
+        def _uniform_sample(items: list[AuroraPoint], target: int) -> list[AuroraPoint]:
+            n = len(items)
+            if n <= target or target < 2:
+                return items[:target]
+            return [items[round(i * (n - 1) / (target - 1))] for i in range(target)]
+
+        filtered.sort(key=lambda p: (p.latitude, p.longitude))
         strong = [p for p in filtered if p.probability >= 22]
         if len(strong) >= MAX_AURORA_POINTS:
-            step = max(1, len(strong) // MAX_AURORA_POINTS)
-            filtered = strong[::step][:MAX_AURORA_POINTS]
+            filtered = _uniform_sample(strong, MAX_AURORA_POINTS)
         else:
             rest = [p for p in filtered if p.probability < 22]
             remaining = MAX_AURORA_POINTS - len(strong)
-            step = max(1, len(rest) // max(1, remaining))
-            filtered = strong + rest[::step][:remaining]
+            filtered = strong + _uniform_sample(rest, remaining)
 
     kp_val: float | None = None
     kp_time: str | None = None
@@ -158,10 +168,15 @@ def _parse_aurora_payload(
         for entry in reversed(kp_raw):
             if not isinstance(entry, dict):
                 continue
-            raw_est = entry.get("estimated_kp", entry.get("kp_index"))
+            raw_est = entry.get("estimated_kp")
+            if raw_est is None:
+                raw_est = entry.get("kp_index")
             if raw_est is not None:
                 try:
-                    kp_val = round(float(raw_est), 2)
+                    parsed_kp = float(raw_est)
+                    if not math.isfinite(parsed_kp):
+                        continue
+                    kp_val = round(parsed_kp, 2)
                     kp_time = str(entry.get("time_tag")) if entry.get("time_tag") else None
                     break
                 except (TypeError, ValueError):
@@ -207,8 +222,8 @@ class NoaaAuroraService:
                 and self._cached_at is not None
                 and now - self._cached_at <= AURORA_LIVE_TTL
             ):
-                age = int((now - self._cached_at).total_seconds())
-                return self._with_cache_state(self._cached, now, "LIVE", age)
+                age = max(0, int((now - self._cached_at).total_seconds()))
+                return self._with_cache_state(self._cached, now, "CACHED", age)
 
         def _fetch_and_parse() -> AuroraSnapshot:
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -270,11 +285,8 @@ class NoaaAuroraService:
         )
 
 
-_aurora_service: NoaaAuroraService | None = None
+_aurora_service = NoaaAuroraService()
 
 
 def get_aurora_service() -> NoaaAuroraService:
-    global _aurora_service
-    if _aurora_service is None:
-        _aurora_service = NoaaAuroraService()
     return _aurora_service

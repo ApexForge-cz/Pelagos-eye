@@ -129,6 +129,11 @@ class LiveAisClient:
         self._recovering = False
         self._recovery_snapshot_sequence: int | None = None
         self._closed = False
+        self._close_reason: str | None = None
+
+    @property
+    def close_reason(self) -> str | None:
+        return self._close_reason
 
     @property
     def stream_epoch(self) -> UUID:
@@ -211,6 +216,7 @@ class LiveAisClient:
         if self._closed:
             return
         self._closed = True
+        self._close_reason = reason
         self._clear_queue()
         self._queue.put_nowait(_CloseSignal(reason))
 
@@ -491,6 +497,9 @@ class LiveAisGateway:
                 position.mmsi not in self._latest
                 and len(self._latest) >= self._config.latest_capacity
             ):
+                # Evict oldest stored vessel to prevent repeated overflow storms.
+                oldest_mmsi = min(self._latest, key=lambda key: self._latest[key].received_at)
+                del self._latest[oldest_mmsi]
                 self._handle_server_overflow(dropped_updates=len(pending) - index)
                 break
             self._latest[position.mmsi] = _StoredPosition(position, received_at)
@@ -594,7 +603,7 @@ class LiveAisGateway:
         gap = client.build(
             self._gap_factory(
                 "client_backpressure",
-                dropped,
+                dropped + 1,
                 "Slow-client backpressure interrupted continuity.",
             ),
             self._utc_now(),
@@ -606,6 +615,11 @@ class LiveAisGateway:
         if not client.put(gap) or not client.put(snapshot):
             self._disconnect_slow_client(client)
             return
+        self._metrics = replace(
+            self._metrics,
+            snapshots_emitted=self._metrics.snapshots_emitted + 1,
+            snapshot_high_water=max(self._metrics.snapshot_high_water, len(snapshot.positions)),
+        )
         self._record_client_queue_depth(client)
         if client.available_slots:
             status = client.build(self._status_factory(), self._utc_now())

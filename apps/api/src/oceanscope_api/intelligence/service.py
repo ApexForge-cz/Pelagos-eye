@@ -153,7 +153,7 @@ class CoverageEntry:
     display_name: str
     source_state: SourceStateLiteral
     availability: Literal["AVAILABLE", "DATA UNAVAILABLE"]
-    coverage_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA"]
+    coverage_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA", "DATA UNAVAILABLE"]
     data_version: str | None
     note: str
 
@@ -317,7 +317,7 @@ class IntelligenceBriefService:
                         max_latitude=max_lat,
                         start_at=eq_start,
                         end_at=eq_end,
-                        limit=10,
+                        limit=100,
                         offset=0,
                     )
                 )
@@ -350,9 +350,14 @@ class IntelligenceBriefService:
                         else "unrated magnitude"
                     )
                     strongest_label = strongest.place or strongest.event_id
+                    sample_qualifier = (
+                        f"strongest in latest {len(eqs.records)} events"
+                        if eqs.total > len(eqs.records)
+                        else "strongest in window"
+                    )
                     statement = (
                         f"{eqs.total} stored USGS seismic events intersect {label}; "
-                        f"strongest in window is {mag_text} ({strongest_label})."
+                        f"{sample_qualifier} is {mag_text} ({strongest_label})."
                     )
                 else:
                     statement = (
@@ -453,42 +458,64 @@ class IntelligenceBriefService:
 
         # 4. Risk engine indicators intersecting scope
         if request.topic in ("overview", "risk"):
-            risk_report = self._evidence.evaluate_risks()
-            in_scope = [
-                ind
-                for ind in risk_report.indicators
-                if min_lon <= ind.longitude <= max_lon and min_lat <= ind.latitude <= max_lat
-            ]
-            usable_domains += 1
-            refs = tuple(
-                EvidenceReference(
-                    entity_type="risk_indicator",
-                    entity_id=ind.indicator_id,
-                    label=f"[{ind.rule_id}] {ind.title}",
-                    source_slug=ind.source_slug,
-                    observed_at=ind.observed_at,
-                    longitude=ind.longitude,
-                    latitude=ind.latitude,
+            risk_slugs = {"usgs-earthquakes", "noaa-marinecadastre-ais", "open-meteo-marine"}
+            risk_sources = [src for src in sources if src.slug in risk_slugs]
+            usable_risk_sources = [src for src in risk_sources if src.has_usable_data]
+            if risk_sources and not usable_risk_sources:
+                missing_domains += 1
+                caveats.append(
+                    "Risk evaluation sources (USGS/AIS/Open-Meteo) are currently DATA UNAVAILABLE."
                 )
-                for ind in in_scope[:5]
-            )
-            open_count = sum(1 for ind in in_scope if ind.review_status == "open")
-            statement = (
-                f"{len(in_scope)} deterministic review indicators fall inside {label} "
-                f"({open_count} open for analyst review). Indicators highlight thresholds for "
-                "verification and do not assert intent or operational emergency."
-            )
-            findings.append(
-                GroundedFinding(
-                    finding_id=_finding_id("risk", label, str(len(in_scope))),
-                    domain="risk",
-                    statement=statement,
-                    content_label="DERIVED",
-                    source_state=in_scope[0].source_state if in_scope else "CACHED",
-                    confidence="high" if in_scope else "moderate",
-                    evidence_refs=refs,
-                )
-            )
+            else:
+                risk_report = self._evidence.evaluate_risks()
+                if not usable_risk_sources and risk_report.total_indicators == 0:
+                    missing_domains += 1
+                    caveats.append(
+                        "Risk evaluation sources (USGS/AIS/Open-Meteo) are currently "
+                        "DATA UNAVAILABLE."
+                    )
+                else:
+                    in_scope = [
+                        ind
+                        for ind in risk_report.indicators
+                        if min_lon <= ind.longitude <= max_lon
+                        and min_lat <= ind.latitude <= max_lat
+                    ]
+                    usable_domains += 1
+                    refs = tuple(
+                        EvidenceReference(
+                            entity_type="risk_indicator",
+                            entity_id=ind.indicator_id,
+                            label=f"[{ind.rule_id}] {ind.title}",
+                            source_slug=ind.source_slug,
+                            observed_at=ind.observed_at,
+                            longitude=ind.longitude,
+                            latitude=ind.latitude,
+                        )
+                        for ind in in_scope[:5]
+                    )
+                    open_count = sum(1 for ind in in_scope if ind.review_status == "open")
+                    statement = (
+                        f"{len(in_scope)} deterministic review indicators fall inside {label} "
+                        f"({open_count} open for analyst review). Indicators highlight thresholds "
+                        "for verification and do not assert intent or operational emergency."
+                    )
+                    fallback_state: SourceStateLiteral = (
+                        _as_source_state(usable_risk_sources[0].state)
+                        if usable_risk_sources
+                        else "CACHED"
+                    )
+                    findings.append(
+                        GroundedFinding(
+                            finding_id=_finding_id("risk", label, str(len(in_scope))),
+                            domain="risk",
+                            statement=statement,
+                            content_label="DERIVED",
+                            source_state=in_scope[0].source_state if in_scope else fallback_state,
+                            confidence="high" if in_scope else "moderate",
+                            evidence_refs=refs,
+                        )
+                    )
 
         coverage_matrix = _build_coverage_matrix(sources, history_coverage_status)
 
@@ -553,7 +580,9 @@ def _resolve_scope(
         if preset is None:
             raise InvalidQueryError(f"unknown region preset: {request.preset_id}")
         return (
-            request.region_label.strip() if request.region_label else preset.name,
+            request.region_label.strip()
+            if request.region_label and request.region_label.strip()
+            else preset.name,
             preset.min_longitude,
             preset.min_latitude,
             preset.max_longitude,
@@ -568,7 +597,9 @@ def _resolve_scope(
     if all(value is None for value in bounds):
         preset = PRESETS_BY_ID["global"]
         return (
-            request.region_label.strip() if request.region_label else preset.name,
+            request.region_label.strip()
+            if request.region_label and request.region_label.strip()
+            else preset.name,
             preset.min_longitude,
             preset.min_latitude,
             preset.max_longitude,
@@ -597,17 +628,17 @@ def _resolve_scope(
 
 def _build_coverage_matrix(
     sources: tuple[SourceStatus, ...],
-    history_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA"],
+    history_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA", "DATA UNAVAILABLE"],
 ) -> tuple[CoverageEntry, ...]:
     entries: list[CoverageEntry] = []
     for src in sources:
-        cov: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA"]
+        cov: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA", "DATA UNAVAILABLE"]
         note: str
         if src.slug == "open-meteo-marine":
-            cov = "MODEL DATA"
+            cov = "MODEL DATA" if src.has_usable_data else "DATA UNAVAILABLE"
             note = "Numerical ocean model; coastal grid resolution caveats apply."
         elif src.slug == "noaa-marinecadastre-ais":
-            cov = history_status
+            cov = history_status if src.has_usable_data else "DATA UNAVAILABLE"
             note = "Bounded U.S.-water historical archive only; not global."
         elif src.slug == "nga-world-port-index":
             cov = "NO COVERAGE"
@@ -616,7 +647,7 @@ def _build_coverage_matrix(
             cov = "COVERED"
             note = "Global publishable reference catalog."
         else:
-            cov = "NO COVERAGE"
+            cov = "DATA UNAVAILABLE"
             note = "Currently unavailable or outside approved freshness TTL."
         availability: Literal["AVAILABLE", "DATA UNAVAILABLE"] = (
             "AVAILABLE" if src.availability == "AVAILABLE" else "DATA UNAVAILABLE"

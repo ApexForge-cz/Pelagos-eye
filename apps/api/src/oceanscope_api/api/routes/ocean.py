@@ -211,7 +211,7 @@ class PointWeatherResponse(BaseModel):
     content_label: Literal["MODEL DATA"]
     source_state: Literal["LIVE", "CACHED"]
     cache_age_seconds: int | None
-    marine_coverage: Literal["COVERED", "NO COVERAGE"]
+    marine_coverage: Literal["COVERED", "NO COVERAGE", "DATA UNAVAILABLE"]
     attribution_text: str
     warning: str
     source_urls: list[str]

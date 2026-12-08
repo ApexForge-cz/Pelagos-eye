@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -111,23 +112,41 @@ def _extract_lon_lat(geom: dict[str, Any]) -> tuple[float, float] | None:
         try:
             lon = float(coords[0])
             lat = float(coords[1])
-            if -180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0:
+            if (
+                math.isfinite(lon)
+                and math.isfinite(lat)
+                and -180.0 <= lon <= 180.0
+                and -90.0 <= lat <= 90.0
+            ):
                 return lon, lat
         except (TypeError, ValueError):
             return None
     if gtype == "Polygon" and isinstance(coords, list) and coords and isinstance(coords[0], list):
         ring = coords[0]
-        lons: list[float] = []
+        sin_lons: list[float] = []
+        cos_lons: list[float] = []
         lats: list[float] = []
         for pt in ring:
             if isinstance(pt, list) and len(pt) >= 2:
                 try:
-                    lons.append(float(pt[0]))
-                    lats.append(float(pt[1]))
+                    lon = float(pt[0])
+                    lat = float(pt[1])
                 except (TypeError, ValueError):
                     continue
-        if lons and lats:
-            return sum(lons) / len(lons), sum(lats) / len(lats)
+                if (
+                    math.isfinite(lon)
+                    and math.isfinite(lat)
+                    and -180.0 <= lon <= 180.0
+                    and -90.0 <= lat <= 90.0
+                ):
+                    rad = math.radians(lon)
+                    sin_lons.append(math.sin(rad))
+                    cos_lons.append(math.cos(rad))
+                    lats.append(lat)
+        if lats:
+            avg_lon = math.degrees(math.atan2(sum(sin_lons), sum(cos_lons)))
+            avg_lat = sum(lats) / len(lats)
+            return avg_lon, avg_lat
     return None
 
 
@@ -156,9 +175,7 @@ def _parse_eonet_payload(payload: dict[str, Any], now: datetime) -> EonetSnapsho
         if not isinstance(geometries, list) or not geometries:
             continue
 
-        track: list[EonetTrackPoint] = []
-        latest_mag_val: float | None = None
-        latest_mag_unit: str | None = None
+        track_with_mag: list[tuple[EonetTrackPoint, float | None, str | None]] = []
         for g in geometries:
             if not isinstance(g, dict):
                 continue
@@ -166,35 +183,46 @@ def _parse_eonet_payload(payload: dict[str, Any], now: datetime) -> EonetSnapsho
             if pt is None:
                 continue
             dt_str = str(g.get("date")) if g.get("date") is not None else None
-            track.append(
-                EonetTrackPoint(
-                    latitude=round(pt[1], 4),
-                    longitude=round(pt[0], 4),
-                    date=dt_str,
-                )
-            )
+            mag_val: float | None = None
+            mag_unit: str | None = None
             if g.get("magnitudeValue") is not None:
                 try:
-                    latest_mag_val = float(g["magnitudeValue"])
-                    latest_mag_unit = (
-                        str(g.get("magnitudeUnit")) if g.get("magnitudeUnit") else None
-                    )
+                    parsed_mag = float(g["magnitudeValue"])
+                    if math.isfinite(parsed_mag):
+                        mag_val = parsed_mag
+                        mag_unit = str(g.get("magnitudeUnit")) if g.get("magnitudeUnit") else None
                 except (TypeError, ValueError):
                     pass
+            track_with_mag.append(
+                (
+                    EonetTrackPoint(
+                        latitude=round(pt[1], 4),
+                        longitude=round(pt[0], 4),
+                        date=dt_str,
+                    ),
+                    mag_val,
+                    mag_unit,
+                )
+            )
 
-        if not track:
+        if not track_with_mag:
             continue
-        # EONET geometries are chronological or reverse-chronological; sort by date ascending
-        track.sort(key=lambda item: item.date or "")
+        # EONET geometries may be chronological or reverse-chronological; sort by date ascending
+        track_with_mag.sort(key=lambda item: item[0].date or "")
+        track = [item[0] for item in track_with_mag]
         latest = track[-1]
+        latest_mag_val: float | None = None
+        latest_mag_unit: str | None = None
+        for _pt, m_val, m_unit in reversed(track_with_mag):
+            if m_val is not None:
+                latest_mag_val = m_val
+                latest_mag_unit = m_unit
+                break
 
-        # Downsample very long iceberg/storm tracks cleanly to <= 30 points
+        # Uniform float downsampling keeps <= 30 evenly spaced points including start & latest
         if len(track) > 30:
-            step = max(1, (len(track) - 1) // 28)
-            sampled = track[::step]
-            if sampled[-1] != latest:
-                sampled.append(latest)
-            track = sampled
+            n = len(track)
+            track = [track[round(i * (n - 1) / 29)] for i in range(30)]
 
         source_url: str | None = None
         sources = raw.get("sources")
@@ -224,18 +252,10 @@ def _parse_eonet_payload(payload: dict[str, Any], now: datetime) -> EonetSnapsho
             )
         )
 
-    parsed.sort(
-        key=lambda ev: (
-            _CATEGORY_PRIORITY.get(ev.category_id, 9),
-            "" if ev.latest_date is None else ev.latest_date,
-        )
-    )
-    # Within each priority bucket, put newest dates first
-    by_priority: list[EonetEventRecord] = sorted(
-        parsed,
-        key=lambda ev: (_CATEGORY_PRIORITY.get(ev.category_id, 9),),
-    )
-    selected = by_priority[:MAX_EONET_EVENTS]
+    # Sort newest dates first, then stable-sort by category priority ascending
+    parsed.sort(key=lambda ev: ev.latest_date or "", reverse=True)
+    parsed.sort(key=lambda ev: _CATEGORY_PRIORITY.get(ev.category_id, 9))
+    selected = parsed[:MAX_EONET_EVENTS]
 
     return EonetSnapshot(
         generated_at=now,
@@ -274,8 +294,8 @@ class NasaEonetService:
                 and self._cached_at is not None
                 and now - self._cached_at <= EONET_LIVE_TTL
             ):
-                age = int((now - self._cached_at).total_seconds())
-                return self._with_cache_state(self._cached, now, "LIVE", age)
+                age = max(0, int((now - self._cached_at).total_seconds()))
+                return self._with_cache_state(self._cached, now, "CACHED", age)
 
         try:
             fresh = self._singleflight.do(
@@ -326,11 +346,8 @@ class NasaEonetService:
         )
 
 
-_eonet_service: NasaEonetService | None = None
+_eonet_service = NasaEonetService()
 
 
 def get_eonet_service() -> NasaEonetService:
-    global _eonet_service
-    if _eonet_service is None:
-        _eonet_service = NasaEonetService()
     return _eonet_service

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import threading
 from collections.abc import Callable
@@ -91,7 +92,8 @@ def _parse_optional_float(token: str) -> float | None:
     if not token or token == "MM":
         return None
     try:
-        return float(token)
+        val = float(token)
+        return val if math.isfinite(val) else None
     except ValueError:
         return None
 
@@ -243,8 +245,8 @@ class NoaaNdbcBuoyService:
                 and self._cached_at is not None
                 and now - self._cached_at <= BUOYS_LIVE_TTL
             ):
-                age = int((now - self._cached_at).total_seconds())
-                return self._with_cache_state(self._cached, now, "LIVE", age)
+                age = max(0, int((now - self._cached_at).total_seconds()))
+                return self._with_cache_state(self._cached, now, "CACHED", age)
 
         try:
             fresh = self._singleflight.do(
@@ -294,11 +296,8 @@ class NoaaNdbcBuoyService:
         )
 
 
-_buoy_service: NoaaNdbcBuoyService | None = None
+_buoy_service = NoaaNdbcBuoyService()
 
 
 def get_ndbc_buoy_service() -> NoaaNdbcBuoyService:
-    global _buoy_service
-    if _buoy_service is None:
-        _buoy_service = NoaaNdbcBuoyService()
     return _buoy_service

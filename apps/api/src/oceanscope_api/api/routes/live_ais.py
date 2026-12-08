@@ -103,7 +103,9 @@ async def _serve_client(websocket: WebSocket, client: LiveAisClient) -> None:
                 return
             event = event_task.result()
             if event is None:
-                await websocket.close(code=1013, reason="slow_client")
+                reason = client.close_reason or "slow_client"
+                close_code = 1001 if reason == "server_shutdown" else 1013
+                await websocket.close(code=close_code, reason=reason)
                 return
             await websocket.send_text(event.model_dump_json())
             client.mark_sent(event)

@@ -4,6 +4,7 @@ import json
 import math
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -148,13 +149,10 @@ def _normalize_alert_level(value: Any) -> Literal["Green", "Orange", "Red"]:
 def _downsample_points(
     points: list[CoordinatePoint], max_points: int
 ) -> tuple[CoordinatePoint, ...]:
-    if len(points) <= max_points:
-        return tuple(points)
-    step = max(1, len(points) // max_points)
-    sampled = points[::step]
-    if sampled[-1] != points[-1]:
-        sampled.append(points[-1])
-    return tuple(sampled[:max_points])
+    n = len(points)
+    if n <= max_points or max_points < 2:
+        return tuple(points[:max_points])
+    return tuple(points[round(i * (n - 1) / (max_points - 1))] for i in range(max_points))
 
 
 def _extract_cyclone_geometry(
@@ -287,8 +285,7 @@ class GdacsHazardService:
         if not isinstance(raw_features, list):
             raise RuntimeError("GDACS response missing features list")
 
-        events: list[GdacsHazardEvent] = []
-        cyclone_count = 0
+        parsed_candidates: list[GdacsHazardEvent] = []
 
         for feature in raw_features:
             if not isinstance(feature, dict):
@@ -325,30 +322,12 @@ class GdacsHazardService:
             url_raw = props.get("url")
             url_dict = url_raw if isinstance(url_raw, dict) else {}
 
-            track_points: tuple[CoordinatePoint, ...] = ()
-            impact_polygon: tuple[CoordinatePoint, ...] = ()
-            if event_type == "TC":
-                cyclone_count += 1
-                if episode_id is not None:
-                    try:
-                        geom_payload = self._fetch_json(
-                            GDACS_GEOMETRY_URL,
-                            {
-                                "eventtype": event_type,
-                                "eventid": event_id,
-                                "episodeid": episode_id,
-                            },
-                        )
-                        track_points, impact_polygon = _extract_cyclone_geometry(geom_payload)
-                    except Exception:
-                        track_points, impact_polygon = (), ()
-
             name = (
                 _clean_str(props.get("name"))
                 or _clean_str(props.get("eventname"))
                 or f"{EVENT_TYPE_LABELS[event_type]} #{event_id}"
             )
-            events.append(
+            parsed_candidates.append(
                 GdacsHazardEvent(
                     event_uid=f"gdacs:{event_type}:{event_id}",
                     event_type=event_type,
@@ -369,16 +348,16 @@ class GdacsHazardService:
                     description=_clean_str(props.get("description"))
                     or _clean_str(props.get("htmldescription")),
                     report_url=validate_public_http_url(_clean_str(url_dict.get("report"))),
-                    track_points=track_points,
-                    impact_polygon=impact_polygon,
+                    track_points=(),
+                    impact_polygon=(),
                 )
             )
-            if len(events) >= MAX_HAZARDS:
-                break
 
+        # Sort by hazard priority & alert level BEFORE truncating so Red Cyclones/Tsunamis
+        # are never dropped by earlier Green events in the upstream array.
         severity_order = {"Red": 3, "Orange": 2, "Green": 1}
         type_order = {"TC": 5, "TS": 4, "VO": 3, "FL": 2, "WF": 1, "DR": 0}
-        events.sort(
+        parsed_candidates.sort(
             key=lambda item: (
                 type_order.get(item.event_type, 0),
                 severity_order.get(item.alert_level, 0),
@@ -386,6 +365,59 @@ class GdacsHazardService:
             ),
             reverse=True,
         )
+        selected = parsed_candidates[:MAX_HAZARDS]
+
+        def _fetch_tc_geom(
+            ev: GdacsHazardEvent,
+        ) -> tuple[tuple[CoordinatePoint, ...], tuple[CoordinatePoint, ...]]:
+            if ev.event_type != "TC" or ev.episode_id is None:
+                return (), ()
+            try:
+                geom_payload = self._fetch_json(
+                    GDACS_GEOMETRY_URL,
+                    {
+                        "eventtype": ev.event_type,
+                        "eventid": ev.event_id,
+                        "episodeid": ev.episode_id,
+                    },
+                )
+                return _extract_cyclone_geometry(geom_payload)
+            except Exception:
+                return (), ()
+
+        tc_indices = [
+            idx for idx, ev in enumerate(selected) if ev.event_type == "TC" and ev.episode_id
+        ]
+        if tc_indices:
+            with ThreadPoolExecutor(max_workers=min(4, len(tc_indices))) as pool:
+                futures = {idx: pool.submit(_fetch_tc_geom, selected[idx]) for idx in tc_indices}
+                for idx, fut in futures.items():
+                    track_pts, poly_pts = fut.result()
+                    ev = selected[idx]
+                    selected[idx] = GdacsHazardEvent(
+                        event_uid=ev.event_uid,
+                        event_type=ev.event_type,
+                        event_type_label=ev.event_type_label,
+                        event_id=ev.event_id,
+                        episode_id=ev.episode_id,
+                        name=ev.name,
+                        alert_level=ev.alert_level,
+                        alert_score=ev.alert_score,
+                        country=ev.country,
+                        latitude=ev.latitude,
+                        longitude=ev.longitude,
+                        from_date=ev.from_date,
+                        to_date=ev.to_date,
+                        severity_value=ev.severity_value,
+                        severity_unit=ev.severity_unit,
+                        severity_text=ev.severity_text,
+                        description=ev.description,
+                        report_url=ev.report_url,
+                        track_points=track_pts,
+                        impact_polygon=poly_pts,
+                    )
+
+        cyclone_count = sum(1 for item in selected if item.event_type == "TC")
 
         return GdacsHazardSnapshot(
             generated_at=now,
@@ -396,9 +428,9 @@ class GdacsHazardService:
             coverage=GDACS_COVERAGE,
             warning=GDACS_WARNING,
             source_urls=(GDACS_EVENTS_URL, "https://www.gdacs.org/"),
-            total_events=len(events),
+            total_events=len(selected),
             cyclone_count=cyclone_count,
-            events=tuple(events),
+            events=tuple(selected),
         )
 
 

@@ -21,6 +21,7 @@ from oceanscope_api.earthquakes.parser import UsgsEarthquakeParser
 from oceanscope_api.earthquakes.provider import USGS_SOURCE
 from oceanscope_api.earthquakes.repository import SqlAlchemyEarthquakeRepository
 from oceanscope_api.earthquakes.service import EarthquakeImportService
+from oceanscope_api.history.analytics import SqlAlchemyHistoryAnalyticsRepository
 from oceanscope_api.history.artifacts import HistoricalAisArtifactStore
 from oceanscope_api.history.contracts import FetchedHistoricalAisArchive, HistoricalAisRequest
 from oceanscope_api.history.parser import MarineCadastreCsvParser
@@ -50,6 +51,8 @@ from oceanscope_api.provenance.manifest import (
     SqlAlchemyIngestionManifestRepository,
 )
 from oceanscope_api.provenance.models import RedistributionStatus
+from oceanscope_api.risk.engine import CreateGeofenceCommand, SqlAlchemyRiskRepository
+from oceanscope_api.status.repository import SqlAlchemySourceStatusRepository
 
 TEST_DATABASE_URL = os.getenv("OCEANSCOPE_TEST_DATABASE_URL")
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -86,12 +89,15 @@ def test_provenance_migration_round_trip(tmp_path: Path) -> None:
                 "earthquake_event",
                 "historical_ais_position",
                 "marine_forecast_point",
+                "risk_indicator_review",
+                "maritime_geofence",
             }.issubset(set(inspect(engine).get_table_names()))
             _assert_database_rejects_invalid_completed_run(engine)
             _assert_port_import_is_spatial_and_idempotent(engine, tmp_path)
             _assert_earthquake_import_is_spatial_and_idempotent(engine, tmp_path)
             _assert_marine_import_is_spatial_and_idempotent(engine, tmp_path)
             _assert_historical_ais_import_is_spatial_and_idempotent(engine, tmp_path)
+            _assert_risk_status_and_governance_queries(engine)
 
             command.downgrade(configuration, "20260917_0001")
             assert not {
@@ -103,6 +109,8 @@ def test_provenance_migration_round_trip(tmp_path: Path) -> None:
                 "earthquake_event",
                 "historical_ais_position",
                 "marine_forecast_point",
+                "risk_indicator_review",
+                "maritime_geofence",
             }.intersection(inspect(engine).get_table_names())
         finally:
             engine.dispose()
@@ -507,3 +515,122 @@ def _assert_historical_ais_import_is_spatial_and_idempotent(engine: Engine, tmp_
     assert count == 1
     assert srid == 4326
     assert mmsi == "123456789"
+
+
+def _assert_risk_status_and_governance_queries(engine: Engine) -> None:
+    expected_indexes = {
+        "ix_port_source_record_location_geom",
+        "ix_earthquake_event_location_geom",
+        "ix_historical_ais_position_location_geom",
+        "ix_port_source_record_ingestion_run_id",
+        "ix_earthquake_event_ingestion_run_id",
+        "ix_earthquake_event_magnitude",
+        "ix_marine_forecast_point_ingestion_run_id",
+        "ix_marine_forecast_point_requested_coords",
+        "ix_historical_ais_position_ingestion_run_id",
+        "ix_historical_ais_position_vessel_type",
+        "ix_ingestion_run_source_version_id",
+    }
+    with engine.connect() as connection:
+        existing_indexes = set(
+            connection.execute(
+                text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+            ).scalars()
+        )
+    assert expected_indexes.issubset(existing_indexes)
+
+    with Session(engine) as session:
+        resolved = SqlAlchemyPortRepository(session).resolve_public_un_locodes({"TSTST", "NOPE1"})
+        assert list(resolved.keys()) == ["TSTST"]
+        name, country, lat, lon = resolved["TSTST"]
+        assert name == "TEST DATA Port"
+        assert country == "TS"
+        assert 12.5 < lat < 12.6
+        assert 45.4 < lon < 45.6
+
+        risk_repo = SqlAlchemyRiskRepository(session)
+        seismic_matches = risk_repo.find_seismic_port_matches(
+            min_magnitude=2.0,
+            radius_km=500.0,
+            limit=10,
+        )
+        assert isinstance(seismic_matches, tuple)
+
+        marine_points = risk_repo.list_marine_advisory_points(
+            min_wave_height_m=1.0,
+            min_current_kmh=0.4,
+            limit=10,
+        )
+        assert len(marine_points) == 1
+        assert marine_points[0].wave_height_m == 1.4
+
+        first_review = risk_repo.upsert_review(
+            indicator_id="test-indicator-1",
+            rule_id="marine_wave_advisory",
+            rule_version="v1.0",
+            review_status="acknowledged",
+            review_note="Initial review",
+            reviewed_by="operator:test",
+        )
+        updated_review = risk_repo.upsert_review(
+            indicator_id="test-indicator-1",
+            rule_id="marine_wave_advisory",
+            rule_version="v1.0",
+            review_status="dismissed",
+            review_note="Updated review",
+            reviewed_by="operator:test",
+        )
+        assert first_review.review_status == "acknowledged"
+        assert updated_review.review_status == "dismissed"
+        reviews = risk_repo.get_reviews(("test-indicator-1", "missing-indicator"))
+        assert set(reviews.keys()) == {"test-indicator-1"}
+        assert reviews["test-indicator-1"].review_note == "Updated review"
+
+        port_fence = risk_repo.create_geofence(
+            CreateGeofenceCommand(
+                name="TEST Port Box",
+                description="Covers TEST DATA Port",
+                min_longitude=44.0,
+                min_latitude=11.0,
+                max_longitude=47.0,
+                max_latitude=14.0,
+            )
+        )
+        ais_fence = risk_repo.create_geofence(
+            CreateGeofenceCommand(
+                name="TEST AIS Box",
+                description="Covers TEST DATA AIS",
+                min_longitude=-91.0,
+                min_latitude=28.0,
+                max_longitude=-89.0,
+                max_latitude=30.0,
+            )
+        )
+        assert port_fence.public_ports_inside == 1
+        assert port_fence.historical_ais_positions == 0
+        assert ais_fence.public_ports_inside == 0
+        assert ais_fence.historical_ais_positions == 1
+        assert ais_fence.historical_ais_vessels == 1
+
+        listed = {fence.id: fence for fence in risk_repo.list_geofences(limit=10)}
+        assert listed[port_fence.id].public_ports_inside == 1
+        assert listed[ais_fence.id].historical_ais_positions == 1
+        assert risk_repo.delete_geofence(port_fence.id) is True
+        assert risk_repo.delete_geofence(ais_fence.id) is True
+        assert risk_repo.delete_geofence(ais_fence.id) is False
+
+        metadata = SqlAlchemyHistoryAnalyticsRepository(session).get_metadata()
+        assert metadata is not None
+        envelope, provenance = metadata
+        assert envelope.stored_positions == 1
+        assert envelope.stored_vessels == 1
+        assert provenance.source_slug == "noaa-marinecadastre-ais"
+
+        histories = SqlAlchemySourceStatusRepository(session).list_source_histories()
+        slugs = {history.slug for history in histories}
+        assert {
+            "test-port-import",
+            "usgs-earthquakes",
+            "open-meteo-marine",
+            "noaa-marinecadastre-ais",
+        }.issubset(slugs)

@@ -106,6 +106,12 @@ def evaluate_freshness(
         SourceState.OFFLINE.value,
     }:
         state = SourceState.CACHED.value
+    elif usable_run.source_state == SourceState.DELAYED.value:
+        state = (
+            SourceState.DELAYED.value
+            if age_seconds <= policy.delayed_ttl.total_seconds()
+            else SourceState.CACHED.value
+        )
     elif age_seconds <= policy.live_ttl.total_seconds():
         state = SourceState.LIVE.value
     elif age_seconds <= policy.delayed_ttl.total_seconds():

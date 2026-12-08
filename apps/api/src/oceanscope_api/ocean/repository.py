@@ -99,8 +99,12 @@ class SqlAlchemyMarineForecastRepository:
                 IngestionRun.status.in_(
                     (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
                 ),
-                func.abs(MarineForecastPoint.requested_latitude - query.latitude) <= 0.000001,
-                func.abs(MarineForecastPoint.requested_longitude - query.longitude) <= 0.000001,
+                MarineForecastPoint.requested_latitude.between(
+                    query.latitude - 0.000001, query.latitude + 0.000001
+                ),
+                MarineForecastPoint.requested_longitude.between(
+                    query.longitude - 0.000001, query.longitude + 0.000001
+                ),
             )
             .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
             .limit(1)

@@ -285,7 +285,7 @@ export interface CoverageMatrixEntry {
   display_name: string
   source_state: SourceState
   availability: 'AVAILABLE' | 'DATA UNAVAILABLE'
-  coverage_status: 'COVERED' | 'PARTIAL' | 'NO COVERAGE' | 'MODEL DATA'
+  coverage_status: 'COVERED' | 'PARTIAL' | 'NO COVERAGE' | 'MODEL DATA' | 'DATA UNAVAILABLE'
   data_version: string | null
   note: string
 }

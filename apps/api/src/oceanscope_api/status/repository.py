@@ -25,6 +25,8 @@ from oceanscope_api.status.contracts import (
 
 
 class SqlAlchemySourceStatusRepository:
+    """Bounded source status repository loading latest and latest-usable runs + quality issues."""
+
     def __init__(self, session: Session) -> None:
         self._session = session
 
@@ -34,33 +36,42 @@ class SqlAlchemySourceStatusRepository:
             return []
 
         source_ids = [source.id for source in sources]
-        versions = list(
-            self._session.scalars(
-                select(SourceVersion)
-                .where(SourceVersion.data_source_id.in_(source_ids))
-                .order_by(SourceVersion.retrieved_at.desc())
+        latest_runs = _select_latest_runs(self._session, source_ids, usable_only=False)
+        latest_usable_runs = _select_latest_runs(self._session, source_ids, usable_only=True)
+        latest_by_source = {run.data_source_id: run for run in latest_runs}
+        usable_by_source = {run.data_source_id: run for run in latest_usable_runs}
+
+        runs: list[IngestionRun] = []
+        for source in sources:
+            latest = latest_by_source.get(source.id)
+            usable = usable_by_source.get(source.id)
+            if latest is not None:
+                runs.append(latest)
+            if usable is not None and (latest is None or usable.id != latest.id):
+                runs.append(usable)
+
+        version_ids = {run.source_version_id for run in runs if run.source_version_id is not None}
+        versions = (
+            list(
+                self._session.scalars(
+                    select(SourceVersion).where(SourceVersion.id.in_(version_ids))
+                )
             )
+            if version_ids
+            else []
         )
-        runs = list(
-            self._session.scalars(
-                select(IngestionRun)
-                .where(IngestionRun.data_source_id.in_(source_ids))
-                .order_by(IngestionRun.started_at.desc())
-            )
-        )
-        run_ids = [run.id for run in runs]
+        usable_run_ids = [run.id for run in latest_usable_runs]
         issues = (
             list(
                 self._session.scalars(
                     select(QualityIssue)
-                    .where(QualityIssue.ingestion_run_id.in_(run_ids))
+                    .where(QualityIssue.ingestion_run_id.in_(usable_run_ids))
                     .order_by(QualityIssue.code)
                 )
             )
-            if run_ids
+            if usable_run_ids
             else []
         )
-
         return _build_source_histories(sources, versions, runs, issues)
 
 
@@ -76,8 +87,8 @@ class SqlAlchemySourceStatusSummaryRepository:
             return []
 
         source_ids = [source.id for source in sources]
-        latest_runs = self._latest_runs(source_ids)
-        latest_usable_runs = self._latest_runs(source_ids, usable_only=True)
+        latest_runs = _select_latest_runs(self._session, source_ids, usable_only=False)
+        latest_usable_runs = _select_latest_runs(self._session, source_ids, usable_only=True)
         latest_by_source = {run.data_source_id: run for run in latest_runs}
         usable_by_source = {run.data_source_id: run for run in latest_usable_runs}
 
@@ -104,35 +115,36 @@ class SqlAlchemySourceStatusSummaryRepository:
         )
         return _build_source_histories(sources, versions, runs, [])
 
-    def _latest_runs(
-        self, source_ids: list[UUID], *, usable_only: bool = False
-    ) -> list[IngestionRun]:
-        latest_run = select(IngestionRun.id).where(IngestionRun.data_source_id == DataSource.id)
-        if usable_only:
-            latest_run = latest_run.where(
-                IngestionRun.status.in_(
-                    (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
-                ),
-                IngestionRun.source_version_id.is_not(None),
-            )
-        latest_run_id = (
-            latest_run.order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
-            .limit(1)
-            .correlate(DataSource)
-            .scalar_subquery()
+
+def _select_latest_runs(
+    session: Session, source_ids: list[UUID], *, usable_only: bool = False
+) -> list[IngestionRun]:
+    latest_run = select(IngestionRun.id).where(IngestionRun.data_source_id == DataSource.id)
+    if usable_only:
+        latest_run = latest_run.where(
+            IngestionRun.status.in_(
+                (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+            ),
+            IngestionRun.source_version_id.is_not(None),
         )
-        selected_runs = (
-            select(DataSource.id.label("source_id"), latest_run_id.label("run_id"))
-            .where(DataSource.id.in_(source_ids))
-            .subquery()
+    latest_run_id = (
+        latest_run.order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+        .limit(1)
+        .correlate(DataSource)
+        .scalar_subquery()
+    )
+    selected_runs = (
+        select(DataSource.id.label("source_id"), latest_run_id.label("run_id"))
+        .where(DataSource.id.in_(source_ids))
+        .subquery()
+    )
+    return list(
+        session.scalars(
+            select(IngestionRun)
+            .join(selected_runs, IngestionRun.id == selected_runs.c.run_id)
+            .order_by(selected_runs.c.source_id)
         )
-        return list(
-            self._session.scalars(
-                select(IngestionRun)
-                .join(selected_runs, IngestionRun.id == selected_runs.c.run_id)
-                .order_by(selected_runs.c.source_id)
-            )
-        )
+    )
 
 
 def _build_source_histories(

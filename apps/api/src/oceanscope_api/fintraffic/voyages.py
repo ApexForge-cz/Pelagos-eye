@@ -104,10 +104,10 @@ def _sea_leg_waypoints(
         pts.extend([(55.35, 12.75), (57.75, 10.65), (57.45, 7.60)])
         if lat2 < 50.5 and lon2 < 1.5:
             pts.extend([(51.10, 1.45), (49.70, -3.80)])
-        if lat2 < 43.0:
+        if lat2 < 43.0 and lon2 > -15.0:
             pts.extend([(43.80, -9.80), (36.50, -9.50)])
     elif is_west_1 and is_baltic_2:
-        if lat1 < 43.0:
+        if lat1 < 43.0 and lon1 > -15.0:
             pts.extend([(36.50, -9.50), (43.80, -9.80)])
         if lat1 < 50.5 and lon1 < 1.5:
             pts.extend([(49.70, -3.80), (51.10, 1.45)])
@@ -133,7 +133,7 @@ def build_real_ship_voyages_snapshot(
     force_refresh: bool = False,
 ) -> RealShipVoyagesSnapshot:
     now = datetime.now(UTC)
-    snap = fintraffic_service.get_snapshot(force_refresh=force_refresh, limit=1000)
+    snap = fintraffic_service.get_full_snapshot(force_refresh=force_refresh)
     vessels_by_mmsi: dict[str, FintrafficVesselRecord] = {v.mmsi: v for v in snap.vessels}
 
     needed_codes: set[str] = set()
@@ -149,11 +149,12 @@ def build_real_ship_voyages_snapshot(
     )
 
     voyages: list[RealShipVoyageRecord] = []
-    seen_vessels: set[str] = set()
+    seen_mmsis: set[str] = set()
+    seen_names: set[str] = set()
 
     def _build_one(pc: FintrafficPortCallRecord) -> RealShipVoyageRecord | None:
-        vessel_key = pc.mmsi or pc.vessel_name.upper()
-        if vessel_key in seen_vessels:
+        norm_name = pc.vessel_name.strip().upper()
+        if (pc.mmsi and pc.mmsi in seen_mmsis) or (norm_name and norm_name in seen_names):
             return None
 
         raw_stops: list[tuple[str | None, Literal["previous", "visiting", "next"]]] = [
@@ -213,7 +214,10 @@ def build_real_ship_voyages_snapshot(
         if dist_nm < 15.0:
             return None
 
-        seen_vessels.add(vessel_key)
+        if pc.mmsi:
+            seen_mmsis.add(pc.mmsi)
+        if norm_name:
+            seen_names.add(norm_name)
         return RealShipVoyageRecord(
             voyage_id=f"voyage:{pc.port_call_id}",
             vessel_name=pc.vessel_name,

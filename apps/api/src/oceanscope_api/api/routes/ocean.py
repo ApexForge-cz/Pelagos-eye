@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from oceanscope_api.db.session import get_session
 from oceanscope_api.ocean.contracts import MarineForecastQuery
+from oceanscope_api.ocean.corridors import build_maritime_corridors_snapshot
 from oceanscope_api.ocean.repository import SqlAlchemyMarineForecastRepository
 from oceanscope_api.ocean.service import MarineForecastQueryService
 from oceanscope_api.ocean.weather_field import (
@@ -315,4 +316,62 @@ def get_global_weather_grid(
         latitudes=list(snapshot.latitudes),
         longitudes=list(snapshot.longitudes),
         cells=[GlobalGridCellResponse.model_validate(cell) for cell in snapshot.cells],
+    )
+
+
+class CorridorWaypointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+
+
+class MaritimeCorridorResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    corridor_id: str
+    name: str
+    region: str
+    origin_locode: str
+    origin_name: str
+    destination_locode: str
+    destination_name: str
+    chokepoints: list[str]
+    distance_nm: int
+    waypoints: list[CorridorWaypointResponse]
+    nearest_station_name: str | None
+    wind_speed_kn: float | None
+    wave_height_m: float | None
+    ocean_current_velocity_kmh: float | None
+    sea_state_summary: str
+
+
+class MaritimeCorridorsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    content_label: Literal["DERIVED"]
+    corridor_kind: Literal["REFERENCE MARITIME CORRIDOR"]
+    weather_source_state: Literal["LIVE", "CACHED", "OFFLINE"]
+    attribution_text: str
+    warning: str
+    total_corridors: int
+    corridors: list[MaritimeCorridorResponse]
+
+
+@router.get("/maritime-corridors", response_model=MaritimeCorridorsResponse)
+def get_maritime_corridors(
+    service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_dependency)],
+) -> MaritimeCorridorsResponse:
+    """Return reference global shipping corridors enriched with live Open-Meteo sea state."""
+    snapshot = build_maritime_corridors_snapshot(service)
+    return MaritimeCorridorsResponse(
+        generated_at=snapshot.generated_at,
+        content_label=snapshot.content_label,
+        corridor_kind=snapshot.corridor_kind,
+        weather_source_state=snapshot.weather_source_state,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        total_corridors=snapshot.total_corridors,
+        corridors=[MaritimeCorridorResponse.model_validate(item) for item in snapshot.corridors],
     )

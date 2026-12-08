@@ -1,0 +1,83 @@
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict
+
+from oceanscope_api.hazards.gdacs import GdacsHazardService, get_gdacs_hazard_service
+
+router = APIRouter(prefix="/hazards", tags=["hazards"])
+
+
+class CoordinatePointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+
+
+class GdacsHazardEventResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    event_uid: str
+    event_type: str
+    event_type_label: str
+    event_id: int
+    episode_id: int | None
+    name: str
+    alert_level: Literal["Green", "Orange", "Red"]
+    alert_score: float | None
+    country: str | None
+    latitude: float
+    longitude: float
+    from_date: str | None
+    to_date: str | None
+    severity_value: float | None
+    severity_unit: str | None
+    severity_text: str | None
+    description: str | None
+    report_url: str | None
+    track_points: list[CoordinatePointResponse]
+    impact_polygon: list[CoordinatePointResponse]
+
+
+class GdacsHazardSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    coverage: str
+    warning: str
+    source_urls: list[str]
+    total_events: int
+    cyclone_count: int
+    events: list[GdacsHazardEventResponse]
+
+
+def get_gdacs_dependency() -> GdacsHazardService:
+    return get_gdacs_hazard_service()
+
+
+@router.get("/gdacs", response_model=GdacsHazardSnapshotResponse)
+def get_gdacs_hazards(
+    service: Annotated[GdacsHazardService, Depends(get_gdacs_dependency)],
+    refresh: bool = False,
+) -> GdacsHazardSnapshotResponse:
+    """Return active global GDACS tropical cyclones, tsunamis, volcanoes, and flood alerts."""
+    snapshot = service.get_active_hazards(force_refresh=refresh)
+    return GdacsHazardSnapshotResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        coverage=snapshot.coverage,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        total_events=snapshot.total_events,
+        cyclone_count=snapshot.cyclone_count,
+        events=[GdacsHazardEventResponse.model_validate(item) for item in snapshot.events],
+    )

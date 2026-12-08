@@ -39,9 +39,21 @@ import {
   type RiskIndicatorsData,
   type RiskReviewStatus,
 } from './api/analytics'
+import { fetchLiveFlights, type LiveAircraftRecord, type LiveFlightsResponse } from './api/aviation'
 import type { LiveAisPosition } from './api/liveAis'
 import { openLiveAisSocket } from './api/liveAisSocket'
 import { createInitialLiveAisState, reduceLiveAisEvent } from './api/liveAisState'
+import {
+  fetchFintrafficAis,
+  fetchGdacsHazards,
+  fetchMaritimeCorridors,
+  type FintrafficAisResponse,
+  type FintrafficVessel,
+  type GdacsHazardEvent,
+  type GdacsHazardResponse,
+  type MaritimeCorridor,
+  type MaritimeCorridorsResponse,
+} from './api/maritimeLive'
 import {
   loadCountryPorts,
   loadGlobalWeatherGrid,
@@ -67,6 +79,7 @@ import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './componen
 import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
 import { LiveAisVesselInspector } from './components/LiveAisVesselInspector'
 import type { MapSelection } from './components/MapWorkspace'
+import { MultiDomainInspector, type MultiDomainSelection } from './components/MultiDomainInspector'
 import { OceanScopeLogo } from './components/OceanScopeLogo'
 import { OverviewMinimap } from './components/OverviewMinimap'
 import { StateBadge } from './components/StateBadge'
@@ -90,7 +103,15 @@ const GlobeWorkspace = lazy(async () => {
 type SpatialMode = '3d' | '2d'
 type ActiveView = 'overview' | 'history' | 'risk' | 'intelligence' | 'data'
 type TrendTab = 'weather' | 'history' | 'seismic'
-type RankTab = 'viewport' | 'weather' | 'seismic' | 'countries'
+type RankTab =
+  | 'viewport'
+  | 'flights'
+  | 'corridors'
+  | 'hazards'
+  | 'portcalls'
+  | 'weather'
+  | 'seismic'
+  | 'countries'
 type ToastTone = 'default' | 'teal' | 'coral' | 'emerald'
 
 type PlatformView =
@@ -139,9 +160,19 @@ export function App() {
   const [earthquakesVisible, setEarthquakesVisible] = useState(true)
   const [weatherVisible, setWeatherVisible] = useState(true)
   const [vesselsVisible, setVesselsVisible] = useState(true)
+  const [flightsVisible, setFlightsVisible] = useState(true)
+  const [hazardsVisible, setHazardsVisible] = useState(true)
+  const [corridorsVisible, setCorridorsVisible] = useState(true)
   const [inspectMarine, setInspectMarine] = useState(false)
   const [spatialMode, setSpatialMode] = useState<SpatialMode>(initialSpatialMode)
   const [rendererNotice, setRendererNotice] = useState<string | null>(null)
+
+  // Multi-domain real live feeds (isolated aviation + GDACS + Fintraffic keyless AIS + shipping corridors)
+  const [flightsData, setFlightsData] = useState<LiveFlightsResponse | null>(null)
+  const [hazardsData, setHazardsData] = useState<GdacsHazardResponse | null>(null)
+  const [fintrafficData, setFintrafficData] = useState<FintrafficAisResponse | null>(null)
+  const [corridorsData, setCorridorsData] = useState<MaritimeCorridorsResponse | null>(null)
+  const [multiSelection, setMultiSelection] = useState<MultiDomainSelection | null>(null)
 
   // Phase 4/5/6/8/B3 real backend analytical states
   const [portSummary, setPortSummary] = useState<PortSummaryData | null>(null)
@@ -191,6 +222,7 @@ export function App() {
     setPlatform({ kind: 'loading' })
     setSpatial(null)
     setSelected(null)
+    setMultiSelection(null)
     setSelectedLiveAisMmsi(null)
     setMarine(null)
     setPointWeather(null)
@@ -204,10 +236,22 @@ export function App() {
     setSyncingFeeds(true)
     notify('正在向 USGS 地震局与 Open-Meteo 拉取最新官方数据…', 'teal')
     try {
-      const [eqReport, freshWeather, freshGlobal] = await Promise.all([
+      const [
+        eqReport,
+        freshWeather,
+        freshGlobal,
+        freshFlights,
+        freshHazards,
+        freshFintraffic,
+        freshCorridors,
+      ] = await Promise.all([
         refreshEarthquakesFeed('day'),
         loadWeatherField(true),
         loadGlobalWeatherGrid(true),
+        fetchLiveFlights({ refresh: true }).catch(() => null),
+        fetchGdacsHazards({ refresh: true }).catch(() => null),
+        fetchFintrafficAis({ refresh: true, limit: 400 }).catch(() => null),
+        fetchMaritimeCorridors().catch(() => null),
       ])
       if (freshWeather && Array.isArray(freshWeather.stations)) {
         setWeatherField(freshWeather)
@@ -215,6 +259,12 @@ export function App() {
       if (freshGlobal && Array.isArray(freshGlobal.cells)) {
         setGlobalGrid(freshGlobal)
       }
+      if (freshFlights && Array.isArray(freshFlights.flights)) setFlightsData(freshFlights)
+      if (freshHazards && Array.isArray(freshHazards.events)) setHazardsData(freshHazards)
+      if (freshFintraffic && Array.isArray(freshFintraffic.vessels))
+        setFintrafficData(freshFintraffic)
+      if (freshCorridors && Array.isArray(freshCorridors.corridors))
+        setCorridorsData(freshCorridors)
       setRefreshKey((value) => value + 1)
       if (eqReport && freshWeather) {
         notify(
@@ -233,12 +283,21 @@ export function App() {
     }
   }, [notify, syncingFeeds])
 
+  const clearSelection = useCallback(() => {
+    setSelected(null)
+    setMultiSelection(null)
+    setSelectedLiveAisMmsi(null)
+    setMarine(null)
+    setPointWeather(null)
+  }, [])
+
   const selectMapItem = useCallback(
     (selection: MapSelection) => {
       setMarine(null)
       setPointWeather(null)
       setPointWeatherLoading(selection.kind === 'coordinate' || selection.kind === 'weather')
       setSelectedLiveAisMmsi(null)
+      setMultiSelection(null)
       setSelected(selection)
       if (
         selection.kind === 'port' &&
@@ -295,11 +354,104 @@ export function App() {
       setMarine(null)
       setPointWeather(null)
       setSelected(null)
+      setMultiSelection(null)
       setSelectedLiveAisMmsi(position.mmsi)
       setSpatialMode('2d')
       notify(`已选中实时船舶 MMSI ${position.mmsi}（可点击“定位船舶 / 跟随船舶”）`, 'emerald')
     },
     [notify],
+  )
+
+  const selectLiveFlight = useCallback(
+    (flight: LiveAircraftRecord) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setMultiSelection({
+        kind: 'flight',
+        flight,
+        sourceState: flightsData?.source_state ?? 'LIVE',
+        attribution: flightsData?.attribution_text ?? 'adsb.lol (ODbL 1.0) + adsbdb.com',
+        coverage: flightsData?.coverage ?? '9 个国际枢纽空域（250 NM）',
+      })
+      focusCoordinate(
+        flight.longitude,
+        flight.latitude,
+        flight.callsign ?? flight.icao_hex,
+        2.35,
+        true,
+      )
+      const routeText = flight.route
+        ? ` · ${flight.route.origin_iata ?? flight.route.origin_icao}→${flight.route.destination_iata ?? flight.route.destination_icao}`
+        : ''
+      notify(
+        `航班 ${flight.callsign ?? flight.icao_hex}${routeText} (${flight.altitude_ft ?? '—'} ft)`,
+        'default',
+      )
+    },
+    [flightsData, focusCoordinate, notify],
+  )
+
+  const selectGdacsHazard = useCallback(
+    (hazard: GdacsHazardEvent) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setMultiSelection({
+        kind: 'hazard',
+        hazard,
+        sourceState: hazardsData?.source_state ?? 'LIVE',
+        attribution: hazardsData?.attribution_text ?? 'UN / European Commission GDACS',
+      })
+      focusCoordinate(hazard.longitude, hazard.latitude, hazard.name, 2.35, true)
+      notify(`GDACS ${hazard.alert_level} 预警：${hazard.name}`, 'coral')
+    },
+    [focusCoordinate, hazardsData, notify],
+  )
+
+  const selectFintrafficVessel = useCallback(
+    (vessel: FintrafficVessel) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setMultiSelection({
+        kind: 'fintraffic',
+        vessel,
+        sourceState: fintrafficData?.source_state ?? 'LIVE',
+        attribution:
+          fintrafficData?.attribution_text ?? 'Fintraffic (meri.digitraffic.fi), CC BY 4.0',
+        coverage: fintrafficData?.coverage ?? '芬兰水域与波罗的海 AIS 网络',
+      })
+      focusCoordinate(vessel.longitude, vessel.latitude, vessel.name ?? vessel.mmsi, 2.15, true)
+      notify(
+        `Fintraffic 实船：${vessel.name ?? `MMSI ${vessel.mmsi}`} · ${vessel.sog_kn?.toFixed(1) ?? '—'} kt`,
+        'emerald',
+      )
+    },
+    [fintrafficData, focusCoordinate, notify],
+  )
+
+  const selectMaritimeCorridor = useCallback(
+    (corridor: MaritimeCorridor) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setMultiSelection({
+        kind: 'corridor',
+        corridor,
+        weatherState: corridorsData?.weather_source_state ?? 'LIVE',
+        attribution:
+          corridorsData?.attribution_text ?? 'UN/LOCODE 参考海运走廊 + Open-Meteo MODEL DATA',
+      })
+      const mid = corridor.waypoints[Math.floor(corridor.waypoints.length / 2)]
+      if (mid) focusCoordinate(mid.longitude, mid.latitude, corridor.name, 2.45, true)
+      notify(`${corridor.name} · ${corridor.sea_state_summary}`, 'teal')
+    },
+    [corridorsData, focusCoordinate, notify],
   )
 
   const selectSpatialMode = useCallback(
@@ -386,6 +538,28 @@ export function App() {
         // Optional analytical feeds degrade cleanly to DATA UNAVAILABLE.
       })
 
+    // Non-blocking multi-domain real feeds (each populates independently without delaying initial map)
+    void fetchMaritimeCorridors({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.corridors)) setCorridorsData(data)
+      })
+      .catch(() => {})
+    void fetchGdacsHazards({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.events)) setHazardsData(data)
+      })
+      .catch(() => {})
+    void fetchFintrafficAis({ limit: 400, signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.vessels)) setFintrafficData(data)
+      })
+      .catch(() => {})
+    void fetchLiveFlights({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.flights)) setFlightsData(data)
+      })
+      .catch(() => {})
+
     return () => controller.abort()
   }, [refreshKey])
 
@@ -416,17 +590,39 @@ export function App() {
           .catch(() => {})
       }
 
-      // Every 4 min (tick 2, 4, 6...): pull fresh official USGS 24h feed so earthquakes stay LIVE
+      // Every 2 min: also refresh keyless Fintraffic Baltic live AIS & port calls
+      void fetchFintrafficAis({ limit: 400 })
+        .then((data) => {
+          if (Array.isArray(data.vessels)) setFintrafficData(data)
+        })
+        .catch(() => {})
+
+      // Every 4 min (tick 2, 4, 6...): pull fresh official USGS 24h feed & live ADS-B flights
       if (tickCount % 2 === 0) {
         void refreshEarthquakesFeed('day').catch(() => {})
+        void fetchLiveFlights({ refresh: false })
+          .then((data) => {
+            if (Array.isArray(data.flights)) setFlightsData(data)
+          })
+          .catch(() => {})
       }
 
-      // Every 10 min (tick 5, 10, 15...): refresh global Open-Meteo ocean currents, wind & temp grid
+      // Every 10 min (tick 5, 10, 15...): refresh Open-Meteo global grid, GDACS hazards & corridors
       if (tickCount % 5 === 0) {
         void Promise.all([loadWeatherField(true), loadGlobalWeatherGrid(true)])
           .then(([wField, gGrid]) => {
             if (wField && Array.isArray(wField.stations)) setWeatherField(wField)
             if (gGrid && Array.isArray(gGrid.cells)) setGlobalGrid(gGrid)
+          })
+          .catch(() => {})
+        void fetchGdacsHazards({ refresh: true })
+          .then((data) => {
+            if (Array.isArray(data.events)) setHazardsData(data)
+          })
+          .catch(() => {})
+        void fetchMaritimeCorridors()
+          .then((data) => {
+            if (Array.isArray(data.corridors)) setCorridorsData(data)
           })
           .catch(() => {})
       }
@@ -819,7 +1015,9 @@ export function App() {
     }
   }, [trendTab, pointWeather, weatherStations, marine, historySummary, earthquakes])
 
-  const hasSelection = selected !== null || selectedLiveAisMmsi !== null
+  const hasSelection = selected !== null || multiSelection !== null || selectedLiveAisMmsi !== null
+  const totalLiveVesselCount =
+    (liveAisUsable ? liveVesselsList.length : 0) + (fintrafficData?.total_live_vessels ?? 0)
 
   return (
     <div className={`command-center ${minimalMode ? 'is-minimal-hud' : ''}`}>
@@ -833,8 +1031,7 @@ export function App() {
             onClick={() => {
               setActiveView('overview')
               setMinimalMode(false)
-              setSelected(null)
-              setSelectedLiveAisMmsi(null)
+              clearSelection()
               setCountryFocusPorts(null)
             }}
           >
@@ -1133,6 +1330,46 @@ export function App() {
                 }}
                 historyTracks={historyTracks?.tracks ?? []}
                 liveVessels={liveAisUsable ? liveVesselsList : []}
+                flights={flightsData?.flights ?? []}
+                flightsVisible={flightsVisible}
+                onToggleFlights={() => {
+                  const next = !flightsVisible
+                  setFlightsVisible(next)
+                  notify(
+                    next
+                      ? `独立实时航班图层已开启 (${flightsData?.total_aircraft ?? 0} 架 · ${flightsData?.routed_count ?? 0} 条实测航线弧)`
+                      : '实时航班图层已隐藏',
+                  )
+                }}
+                onFlightSelection={selectLiveFlight}
+                hazards={hazardsData?.events ?? []}
+                hazardsVisible={hazardsVisible}
+                onToggleHazards={() => {
+                  const next = !hazardsVisible
+                  setHazardsVisible(next)
+                  notify(
+                    next
+                      ? `GDACS 全球台风与灾情预警已开启 (${hazardsData?.total_events ?? 0} 起)`
+                      : 'GDACS 灾情预警已隐藏',
+                    next ? 'coral' : 'default',
+                  )
+                }}
+                onHazardSelection={selectGdacsHazard}
+                fintrafficVessels={fintrafficData?.vessels ?? []}
+                onFintrafficVesselSelection={selectFintrafficVessel}
+                corridors={corridorsData?.corridors ?? []}
+                corridorsVisible={corridorsVisible}
+                onToggleCorridors={() => {
+                  const next = !corridorsVisible
+                  setCorridorsVisible(next)
+                  notify(
+                    next
+                      ? `全球参考海运核心航道已开启 (${corridorsData?.total_corridors ?? 0} 条)`
+                      : '海运核心航道已隐藏',
+                    next ? 'teal' : 'default',
+                  )
+                }}
+                onCorridorSelection={selectMaritimeCorridor}
                 cameraTarget={cameraTarget}
                 onFeedback={notify}
               />
@@ -1250,6 +1487,34 @@ export function App() {
                     </button>
                     <button
                       type="button"
+                      className={`mini-tab ${rankTab === 'flights' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('flights')}
+                    >
+                      航班
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'corridors' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('corridors')}
+                    >
+                      航道
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'hazards' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('hazards')}
+                    >
+                      灾情
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-tab ${rankTab === 'portcalls' ? 'is-active' : ''}`}
+                      onClick={() => setRankTab('portcalls')}
+                    >
+                      靠港
+                    </button>
+                    <button
+                      type="button"
                       className={`mini-tab ${rankTab === 'weather' ? 'is-active' : ''}`}
                       onClick={() => setRankTab('weather')}
                     >
@@ -1288,7 +1553,133 @@ export function App() {
                   </div>
                 )}
 
-                {rankTab === 'countries' ? (
+                {rankTab === 'flights' ? (
+                  flightsData && flightsData.flights.length > 0 ? (
+                    <div className="ranked-list">
+                      {flightsData.flights.slice(0, 10).map((fl, idx) => (
+                        <button
+                          key={fl.icao_hex}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectLiveFlight(fl)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>
+                            {fl.callsign ?? fl.icao_hex}
+                            {fl.route
+                              ? ` · ${fl.route.origin_iata ?? fl.route.origin_icao}→${fl.route.destination_iata ?? fl.route.destination_icao}`
+                              : ''}
+                          </strong>
+                          <span>
+                            {fl.altitude_ft !== null
+                              ? `${Math.round(fl.altitude_ft / 100) * 100} ft`
+                              : '—'}
+                          </span>
+                          <small>{fl.aircraft_type ?? fl.hub_name}</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步全球 9 枢纽真实 ADS-B 航班与航线…</p>
+                  )
+                ) : rankTab === 'corridors' ? (
+                  corridorsData && corridorsData.corridors.length > 0 ? (
+                    <div className="ranked-list">
+                      {corridorsData.corridors.map((corr, idx) => (
+                        <button
+                          key={corr.corridor_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectMaritimeCorridor(corr)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>{corr.name}</strong>
+                          <span>{corr.distance_nm.toLocaleString()} NM</span>
+                          <small>
+                            {corr.wave_height_m !== null
+                              ? `浪 ${corr.wave_height_m.toFixed(1)}m`
+                              : corr.origin_locode}
+                          </small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在加载全球参考海运走廊…</p>
+                  )
+                ) : rankTab === 'hazards' ? (
+                  hazardsData && hazardsData.events.length > 0 ? (
+                    <div className="ranked-list">
+                      {hazardsData.events.slice(0, 10).map((haz, idx) => (
+                        <button
+                          key={haz.event_uid}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectGdacsHazard(haz)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {haz.event_type}
+                          </span>
+                          <strong>{haz.name}</strong>
+                          <span>{haz.alert_level}</span>
+                          <small>
+                            {haz.severity_value !== null && haz.severity_unit
+                              ? `${haz.severity_value.toFixed(0)} ${haz.severity_unit}`
+                              : (haz.country ?? '远洋')}
+                          </small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">当前无活跃 GDACS 热带气旋/海啸/洪水预警</p>
+                  )
+                ) : rankTab === 'portcalls' ? (
+                  fintrafficData && fintrafficData.port_calls.length > 0 ? (
+                    <div className="ranked-list">
+                      {fintrafficData.port_calls.slice(0, 10).map((pc, idx) => (
+                        <button
+                          key={pc.port_call_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => {
+                            const matched = pc.mmsi
+                              ? fintrafficData.vessels.find((v) => v.mmsi === pc.mmsi)
+                              : undefined
+                            if (matched) {
+                              selectFintrafficVessel(matched)
+                            } else {
+                              focusCoordinate(
+                                24.95,
+                                60.16,
+                                `${pc.vessel_name} · ${pc.port_to_visit}`,
+                                2.0,
+                              )
+                              notify(
+                                `Fintraffic 靠港计划：${pc.vessel_name} (${pc.prev_port ?? '—'} → ${pc.port_to_visit})`,
+                                'emerald',
+                              )
+                            }
+                          }}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>{pc.vessel_name}</strong>
+                          <span>{pc.port_to_visit}</span>
+                          <small>
+                            {pc.prev_port ? `${pc.prev_port}→` : ''}
+                            {pc.next_port ?? pc.nationality ?? 'FI'}
+                          </small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步芬兰交通部 Fintraffic 实时靠港计划…</p>
+                  )
+                ) : rankTab === 'countries' ? (
                   portSummary ? (
                     <div className="ranked-list">
                       {portSummary.top_countries.slice(0, 6).map((item, idx) => (
@@ -1416,7 +1807,9 @@ export function App() {
                 >
                   <Ship size={14} className="kpi-ico is-green" aria-hidden="true" />
                   <span>实时 AIS</span>
-                  <strong>{liveAisUsable ? liveVesselsList.length : 'OFFLINE'}</strong>
+                  <strong>
+                    {totalLiveVesselCount > 0 ? totalLiveVesselCount.toLocaleString() : 'OFFLINE'}
+                  </strong>
                 </button>
                 <button
                   type="button"
@@ -1474,12 +1867,11 @@ export function App() {
                   {hasSelection ? (
                     <button
                       type="button"
-                      className="mini-tab"
-                      onClick={() => {
-                        setSelected(null)
-                        setSelectedLiveAisMmsi(null)
-                        setMarine(null)
-                        setPointWeather(null)
+                      className="mini-tab is-return-btn"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        clearSelection()
+                        notify('已返回运行态势与实时船舶总览')
                       }}
                     >
                       返回态势
@@ -1489,7 +1881,18 @@ export function App() {
                   )}
                 </div>
 
-                {selected ? (
+                {multiSelection ? (
+                  <MultiDomainInspector
+                    selection={multiSelection}
+                    onFocusCoordinate={(lon, lat, label, dist) =>
+                      focusCoordinate(lon, lat, label, dist ?? 2.2)
+                    }
+                    onClose={() => {
+                      clearSelection()
+                      notify('已返回运行态势与实时船舶总览')
+                    }}
+                  />
+                ) : selected ? (
                   <SelectionInspector
                     selected={selected}
                     marine={marine}
@@ -1628,12 +2031,16 @@ export function App() {
               <Ship size={15} className="kpi-ico is-green" aria-hidden="true" />
               <strong>实时船舶态势</strong>
               <StateBadge
-                state={liveAisUsable ? (liveAis.status?.source_state ?? 'LIVE') : 'OFFLINE'}
+                state={
+                  liveAisUsable
+                    ? (liveAis.status?.source_state ?? 'LIVE')
+                    : (fintrafficData?.source_state ?? 'OFFLINE')
+                }
               />
             </div>
             <p>
-              {liveAisUsable
-                ? `芬兰湾试点 ${liveVesselsList.length} 艘实时 AIS 船舶`
+              {totalLiveVesselCount > 0
+                ? `波罗的海/芬兰湾实时 AIS ${totalLiveVesselCount.toLocaleString()} 艘${fintrafficData ? ` · 靠港 ${fintrafficData.total_port_calls}` : ''}`
                 : '芬兰湾固定试点 · DATA UNAVAILABLE'}
             </p>
           </button>

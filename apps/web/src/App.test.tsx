@@ -172,6 +172,10 @@ describe('App', () => {
     )
     expect(screen.getByText(/coverage_unknown/)).toBeInTheDocument()
 
+    // Verify 返回态势 clears selection and returns right panel to situational overview
+    fireEvent.click(screen.getByRole('button', { name: '返回态势' }))
+    expect(await screen.findByText('运行态势与实时船舶')).toBeInTheDocument()
+
     fireEvent.click(screen.getByRole('button', { name: '刷新数据' }))
     await waitFor(() => expect(portRequests).toBe(2))
   })

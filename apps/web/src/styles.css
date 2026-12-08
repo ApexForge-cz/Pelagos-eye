@@ -2658,13 +2658,16 @@ p {
   }
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1580px) {
   .command-title-plate {
     display: none;
   }
   .command-bar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
+}
+
+@media (max-width: 1280px) {
   .hud-rail.is-left {
     width: 17.5rem;
   }
@@ -3369,6 +3372,19 @@ p {
 
 .command-center.has-mission-ribbon {
   grid-template-rows: 3.5rem 2.2rem minmax(0, 1fr) 4.65rem;
+}
+
+@media (max-width: 1024px) {
+  .command-center.has-mission-ribbon {
+    height: auto;
+    min-height: 100vh;
+    grid-template-rows: auto auto auto auto;
+    overflow: visible;
+  }
+  .mission-ribbon {
+    padding: 0.35rem 0.7rem;
+    flex-wrap: wrap;
+  }
 }
 
 .refresh-button.is-admin-entry {

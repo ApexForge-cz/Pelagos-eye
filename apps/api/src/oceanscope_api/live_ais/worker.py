@@ -523,7 +523,6 @@ class PelyrWorker:
             raise
         except PelyrProtocolError:
             raise
-        self._stream_epoch = self._epoch_factory()
 
         deadline = min(
             welcome.subscription_deadline_seconds,
@@ -539,6 +538,7 @@ class PelyrWorker:
             connection, self._config.subscription_confirmation_timeout_seconds
         )
         validate_subscription_confirmation(confirmation)
+        self._stream_epoch = self._epoch_factory()
         self._connected_at = self._monotonic()
         last_heartbeat = self._connected_at
         self._emit_status(

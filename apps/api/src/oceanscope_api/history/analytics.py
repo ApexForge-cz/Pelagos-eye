@@ -251,6 +251,14 @@ class SqlAlchemyHistoryAnalyticsRepository:
                     func.min(HistoricalAisPosition.observed_at).label("earliest_at"),
                     func.max(HistoricalAisPosition.observed_at).label("latest_at"),
                 )
+                .join(IngestionRun, IngestionRun.id == HistoricalAisPosition.ingestion_run_id)
+                .join(DataSource, DataSource.id == IngestionRun.data_source_id)
+                .where(
+                    DataSource.slug == HISTORY_SOURCE_SLUG,
+                    IngestionRun.status.in_(
+                        (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+                    ),
+                )
             ).one()
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError(
@@ -609,7 +617,7 @@ class HistoryAnalyticsService:
                 provenance=provenance,
             )
 
-        points, _ = self._repository.list_positions(filters, limit=MAX_TRACK_SCAN_ROWS)
+        points, total_matching = self._repository.list_positions(filters, limit=MAX_TRACK_SCAN_ROWS)
         grid: dict[tuple[int, int], list[HistoryStoredPoint]] = defaultdict(list)
         for point in points:
             ix = math.floor(point.longitude / grid_resolution_deg)
@@ -642,10 +650,16 @@ class HistoryAnalyticsService:
                 )
             )
 
+        note = HISTORY_COVERAGE_REGION
+        if total_matching > total_positions:
+            note = (
+                f"{HISTORY_COVERAGE_REGION} (truncated: analyzed earliest "
+                f"{total_positions} of {total_matching} matching positions)"
+            )
         return HistoryCorridorsReport(
             algorithm_version="history-grid-density-v1",
             coverage_status="COVERED",
-            coverage_note=HISTORY_COVERAGE_REGION,
+            coverage_note=note,
             coverage=coverage,
             grid_resolution_deg=grid_resolution_deg,
             total_positions=total_positions,
@@ -755,10 +769,18 @@ def _validate_filter(filters: HistoryAnalyticsFilter) -> None:
             raise InvalidQueryError("min_longitude must be less than max_longitude")
         if min_lat >= max_lat:
             raise InvalidQueryError("min_latitude must be less than max_latitude")
+    if filters.start_at is not None and (
+        filters.start_at.tzinfo is None or filters.start_at.utcoffset() is None
+    ):
+        raise InvalidQueryError("start_at must include an explicit UTC/timezone offset")
+    if filters.end_at is not None and (
+        filters.end_at.tzinfo is None or filters.end_at.utcoffset() is None
+    ):
+        raise InvalidQueryError("end_at must include an explicit UTC/timezone offset")
     if (
         filters.start_at is not None
         and filters.end_at is not None
-        and filters.start_at > filters.end_at
+        and filters.start_at.astimezone(UTC) > filters.end_at.astimezone(UTC)
     ):
         raise InvalidQueryError("start_at cannot be after end_at")
     if filters.mmsi is not None:

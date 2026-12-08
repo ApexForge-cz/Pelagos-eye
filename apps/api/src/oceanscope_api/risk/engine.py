@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 
 from geoalchemy2.elements import WKTElement
 from sqlalchemy import delete, func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from oceanscope_api.core.errors import (
@@ -311,50 +312,67 @@ class SqlAlchemyRiskRepository:
             .limit(1)
             .scalar_subquery()
         )
+        latest_quake_run = (
+            select(IngestionRun.id)
+            .join(DataSource, DataSource.id == IngestionRun.data_source_id)
+            .where(
+                DataSource.slug == "usgs-earthquakes",
+                DataSource.redistribution_status == RedistributionStatus.ALLOWED.value,
+                IngestionRun.status.in_(
+                    (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+                ),
+            )
+            .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
         distance_expr = func.ST_Distance(EarthquakeEvent.location, PortSourceRecord.location)
+        # Deduplicate closest port per earthquake in SQL BEFORE applying LIMIT so dense coastlines
+        # cannot starve other global earthquakes.
+        per_event = (
+            select(
+                EarthquakeEvent.event_id.label("event_id"),
+                EarthquakeEvent.place.label("place"),
+                EarthquakeEvent.magnitude.label("magnitude"),
+                EarthquakeEvent.depth_km.label("depth_km"),
+                EarthquakeEvent.tsunami.label("tsunami"),
+                EarthquakeEvent.event_time.label("event_time"),
+                EarthquakeEvent.longitude.label("longitude"),
+                EarthquakeEvent.latitude.label("latitude"),
+                PortSourceRecord.id.label("port_id"),
+                PortSourceRecord.name.label("port_name"),
+                PortSourceRecord.un_locode.label("un_locode"),
+                PortSourceRecord.country_code.label("country_code"),
+                (distance_expr / 1000.0).label("distance_km"),
+            )
+            .distinct(EarthquakeEvent.event_id)
+            .join(
+                PortSourceRecord,
+                func.ST_DWithin(EarthquakeEvent.location, PortSourceRecord.location, radius_meters),
+            )
+            .where(
+                EarthquakeEvent.ingestion_run_id == latest_quake_run,
+                EarthquakeEvent.magnitude.is_not(None),
+                EarthquakeEvent.magnitude >= min_magnitude,
+                PortSourceRecord.location.is_not(None),
+                PortSourceRecord.ingestion_run_id == latest_port_run,
+            )
+            .order_by(EarthquakeEvent.event_id, distance_expr.asc())
+            .subquery()
+        )
         try:
             rows = self._session.execute(
-                select(
-                    EarthquakeEvent.event_id,
-                    EarthquakeEvent.place,
-                    EarthquakeEvent.magnitude,
-                    EarthquakeEvent.depth_km,
-                    EarthquakeEvent.tsunami,
-                    EarthquakeEvent.event_time,
-                    EarthquakeEvent.longitude,
-                    EarthquakeEvent.latitude,
-                    PortSourceRecord.id.label("port_id"),
-                    PortSourceRecord.name.label("port_name"),
-                    PortSourceRecord.un_locode,
-                    PortSourceRecord.country_code,
-                    (distance_expr / 1000.0).label("distance_km"),
-                )
-                .join(
-                    PortSourceRecord,
-                    func.ST_DWithin(
-                        EarthquakeEvent.location, PortSourceRecord.location, radius_meters
-                    ),
-                )
-                .where(
-                    EarthquakeEvent.magnitude.is_not(None),
-                    EarthquakeEvent.magnitude >= min_magnitude,
-                    PortSourceRecord.location.is_not(None),
-                    PortSourceRecord.ingestion_run_id == latest_port_run,
-                )
-                .order_by(EarthquakeEvent.magnitude.desc(), distance_expr.asc())
-                .limit(limit * 4)
+                select(per_event)
+                .order_by(per_event.c.magnitude.desc(), per_event.c.distance_km.asc())
+                .limit(limit)
             ).all()
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError(
                 "seismic proximity query failed because the database is unavailable"
             ) from error
 
-        # Keep closest port per earthquake event to avoid flooding duplicate alerts
-        closest_by_event: dict[str, SeismicPortMatch] = {}
-        for row in rows:
-            if row.event_id in closest_by_event:
-                continue
-            closest_by_event[row.event_id] = SeismicPortMatch(
+        return tuple(
+            SeismicPortMatch(
                 event_id=row.event_id,
                 place=row.place,
                 magnitude=float(row.magnitude),
@@ -369,9 +387,8 @@ class SqlAlchemyRiskRepository:
                 port_country_code=row.country_code,
                 distance_km=round(float(row.distance_km), 2),
             )
-            if len(closest_by_event) >= limit:
-                break
-        return tuple(closest_by_event.values())
+            for row in rows
+        )
 
     def list_historical_ais_observations(self, *, limit: int) -> tuple[AisObservationRow, ...]:
         try:
@@ -412,26 +429,53 @@ class SqlAlchemyRiskRepository:
         min_current_kmh: float,
         limit: int,
     ) -> tuple[MarinePointRow, ...]:
+        latest_marine_run = (
+            select(IngestionRun.id)
+            .join(DataSource, DataSource.id == IngestionRun.data_source_id)
+            .where(
+                DataSource.slug == "open-meteo-marine",
+                DataSource.redistribution_status == RedistributionStatus.ALLOWED.value,
+                IngestionRun.status.in_(
+                    (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+                ),
+            )
+            .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        per_key = (
+            select(
+                MarineForecastPoint.request_key.label("request_key"),
+                MarineForecastPoint.valid_at.label("valid_at"),
+                MarineForecastPoint.grid_longitude.label("grid_longitude"),
+                MarineForecastPoint.grid_latitude.label("grid_latitude"),
+                MarineForecastPoint.model.label("model"),
+                MarineForecastPoint.wave_height_m.label("wave_height_m"),
+                MarineForecastPoint.wave_period_s.label("wave_period_s"),
+                MarineForecastPoint.ocean_current_velocity_kmh.label("ocean_current_velocity_kmh"),
+                MarineForecastPoint.sea_surface_temperature_c.label("sea_surface_temperature_c"),
+            )
+            .distinct(MarineForecastPoint.request_key)
+            .where(
+                MarineForecastPoint.ingestion_run_id == latest_marine_run,
+                (MarineForecastPoint.wave_height_m >= min_wave_height_m)
+                | (MarineForecastPoint.ocean_current_velocity_kmh >= min_current_kmh),
+            )
+            .order_by(
+                MarineForecastPoint.request_key,
+                MarineForecastPoint.wave_height_m.desc().nullslast(),
+                MarineForecastPoint.ocean_current_velocity_kmh.desc().nullslast(),
+                MarineForecastPoint.valid_at.desc(),
+            )
+            .subquery()
+        )
         try:
             rows = self._session.execute(
-                select(
-                    MarineForecastPoint.request_key,
-                    MarineForecastPoint.valid_at,
-                    MarineForecastPoint.grid_longitude,
-                    MarineForecastPoint.grid_latitude,
-                    MarineForecastPoint.model,
-                    MarineForecastPoint.wave_height_m,
-                    MarineForecastPoint.wave_period_s,
-                    MarineForecastPoint.ocean_current_velocity_kmh,
-                    MarineForecastPoint.sea_surface_temperature_c,
-                )
-                .where(
-                    (MarineForecastPoint.wave_height_m >= min_wave_height_m)
-                    | (MarineForecastPoint.ocean_current_velocity_kmh >= min_current_kmh)
-                )
+                select(per_key)
                 .order_by(
-                    MarineForecastPoint.wave_height_m.desc().nullslast(),
-                    MarineForecastPoint.valid_at.desc(),
+                    per_key.c.wave_height_m.desc().nullslast(),
+                    per_key.c.ocean_current_velocity_kmh.desc().nullslast(),
+                    per_key.c.valid_at.desc(),
                 )
                 .limit(limit)
             ).all()
@@ -466,14 +510,20 @@ class SqlAlchemyRiskRepository:
         if not indicator_ids:
             return {}
         try:
-            rows = self._session.scalars(
-                select(RiskIndicatorReview).where(
-                    RiskIndicatorReview.indicator_id.in_(indicator_ids)
-                )
-            ).all()
-        except SQLAlchemyError:
-            # If review table is not migrated yet in an isolated DB, default cleanly to open.
-            return {}
+            # Savepoint ensures a missing review table never poisons the session.
+            with self._session.begin_nested():
+                rows = self._session.scalars(
+                    select(RiskIndicatorReview).where(
+                        RiskIndicatorReview.indicator_id.in_(indicator_ids)
+                    )
+                ).all()
+        except ProgrammingError as error:
+            orig_code = getattr(getattr(error, "orig", None), "sqlstate", None)
+            if orig_code == "42P01" or "does not exist" in str(error).lower():
+                return {}
+            raise DatabaseUnavailableError("failed to read risk indicator review states") from error
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError("failed to read risk indicator review states") from error
         return {
             row.indicator_id: StoredReviewState(
                 indicator_id=row.indicator_id,
@@ -497,9 +547,9 @@ class SqlAlchemyRiskRepository:
     ) -> StoredReviewState:
         now = datetime.now(UTC)
         try:
-            existing = self._session.get(RiskIndicatorReview, indicator_id)
-            if existing is None:
-                existing = RiskIndicatorReview(
+            stmt = (
+                pg_insert(RiskIndicatorReview)
+                .values(
                     indicator_id=indicator_id,
                     rule_id=rule_id,
                     rule_version=rule_version,
@@ -508,12 +558,17 @@ class SqlAlchemyRiskRepository:
                     reviewed_by=reviewed_by,
                     updated_at=now,
                 )
-                self._session.add(existing)
-            else:
-                existing.review_status = review_status
-                existing.review_note = review_note
-                existing.reviewed_by = reviewed_by
-                existing.updated_at = now
+                .on_conflict_do_update(
+                    index_elements=[RiskIndicatorReview.indicator_id],
+                    set_={
+                        "review_status": review_status,
+                        "review_note": review_note,
+                        "reviewed_by": reviewed_by,
+                        "updated_at": now,
+                    },
+                )
+            )
+            self._session.execute(stmt)
             self._session.commit()
         except SQLAlchemyError as error:
             self._session.rollback()
@@ -521,24 +576,27 @@ class SqlAlchemyRiskRepository:
                 "failed to persist risk review state because the database is unavailable"
             ) from error
         return StoredReviewState(
-            indicator_id=existing.indicator_id,
-            review_status=_as_review_status(existing.review_status),
-            review_note=existing.review_note,
-            reviewed_by=existing.reviewed_by,
-            updated_at=existing.updated_at.astimezone(UTC),
+            indicator_id=indicator_id,
+            review_status=review_status,
+            review_note=review_note,
+            reviewed_by=reviewed_by,
+            updated_at=now,
         )
 
     def list_geofences(self, *, limit: int = 50) -> tuple[GeofenceSummary, ...]:
         try:
-            fences = self._session.scalars(
-                select(MaritimeGeofence).order_by(MaritimeGeofence.created_at.desc()).limit(limit)
-            ).all()
-            summaries = [self._hydrate_geofence(fence) for fence in fences]
+            fences = list(
+                self._session.scalars(
+                    select(MaritimeGeofence)
+                    .order_by(MaritimeGeofence.created_at.desc())
+                    .limit(limit)
+                ).all()
+            )
+            return self._hydrate_geofences(fences)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError(
                 "geofence listing failed because the database is unavailable"
             ) from error
-        return tuple(summaries)
 
     def create_geofence(self, command: CreateGeofenceCommand) -> GeofenceSummary:
         polygon_wkt = (
@@ -584,37 +642,79 @@ class SqlAlchemyRiskRepository:
             ) from error
 
     def _hydrate_geofence(self, fence: MaritimeGeofence) -> GeofenceSummary:
-        ais_stats = self._session.execute(
+        return self._hydrate_geofences([fence])[0]
+
+    def _hydrate_geofences(self, fences: list[MaritimeGeofence]) -> tuple[GeofenceSummary, ...]:
+        if not fences:
+            return ()
+        fence_ids = [fence.id for fence in fences]
+        ais_rows = self._session.execute(
             select(
+                MaritimeGeofence.id.label("fence_id"),
                 func.count(HistoricalAisPosition.id).label("positions"),
                 func.count(func.distinct(HistoricalAisPosition.mmsi)).label("vessels"),
-            ).where(func.ST_Intersects(HistoricalAisPosition.location, fence.boundary))
-        ).one()
-        ports_count = int(
-            self._session.scalar(
-                select(func.count(PortSourceRecord.id))
-                .join(IngestionRun, IngestionRun.id == PortSourceRecord.ingestion_run_id)
-                .join(DataSource, DataSource.id == IngestionRun.data_source_id)
-                .where(
-                    DataSource.redistribution_status == RedistributionStatus.ALLOWED.value,
-                    PortSourceRecord.location.is_not(None),
-                    func.ST_Intersects(PortSourceRecord.location, fence.boundary),
-                )
             )
-            or 0
+            .join(
+                HistoricalAisPosition,
+                func.ST_Intersects(HistoricalAisPosition.location, MaritimeGeofence.boundary),
+            )
+            .where(MaritimeGeofence.id.in_(fence_ids))
+            .group_by(MaritimeGeofence.id)
+        ).all()
+        ais_by_fence = {
+            row.fence_id: (int(row.positions or 0), int(row.vessels or 0)) for row in ais_rows
+        }
+
+        latest_usable_port_run = (
+            select(IngestionRun.id)
+            .where(
+                IngestionRun.data_source_id == DataSource.id,
+                IngestionRun.status.in_(
+                    (IngestionStatus.SUCCEEDED.value, IngestionStatus.PARTIAL.value)
+                ),
+                IngestionRun.source_version_id.is_not(None),
+            )
+            .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+            .limit(1)
+            .correlate(DataSource)
+            .scalar_subquery()
         )
-        return GeofenceSummary(
-            id=fence.id,
-            name=fence.name,
-            description=fence.description,
-            min_longitude=float(fence.min_longitude),
-            min_latitude=float(fence.min_latitude),
-            max_longitude=float(fence.max_longitude),
-            max_latitude=float(fence.max_latitude),
-            created_at=fence.created_at.astimezone(UTC),
-            historical_ais_positions=int(ais_stats.positions or 0),
-            historical_ais_vessels=int(ais_stats.vessels or 0),
-            public_ports_inside=ports_count,
+        port_rows = self._session.execute(
+            select(
+                MaritimeGeofence.id.label("fence_id"),
+                func.count(PortSourceRecord.id).label("ports"),
+            )
+            .join(
+                PortSourceRecord,
+                func.ST_Intersects(PortSourceRecord.location, MaritimeGeofence.boundary),
+            )
+            .join(IngestionRun, IngestionRun.id == PortSourceRecord.ingestion_run_id)
+            .join(DataSource, DataSource.id == IngestionRun.data_source_id)
+            .where(
+                MaritimeGeofence.id.in_(fence_ids),
+                DataSource.redistribution_status == RedistributionStatus.ALLOWED.value,
+                IngestionRun.id == latest_usable_port_run,
+                PortSourceRecord.location.is_not(None),
+            )
+            .group_by(MaritimeGeofence.id)
+        ).all()
+        ports_by_fence = {row.fence_id: int(row.ports or 0) for row in port_rows}
+
+        return tuple(
+            GeofenceSummary(
+                id=fence.id,
+                name=fence.name,
+                description=fence.description,
+                min_longitude=float(fence.min_longitude),
+                min_latitude=float(fence.min_latitude),
+                max_longitude=float(fence.max_longitude),
+                max_latitude=float(fence.max_latitude),
+                created_at=fence.created_at.astimezone(UTC),
+                historical_ais_positions=ais_by_fence.get(fence.id, (0, 0))[0],
+                historical_ais_vessels=ais_by_fence.get(fence.id, (0, 0))[1],
+                public_ports_inside=ports_by_fence.get(fence.id, 0),
+            )
+            for fence in fences
         )
 
 
@@ -1052,8 +1152,10 @@ class RiskEngineService:
                     severity=severity,
                     title=(
                         f"Modeled wave advisory: {wave:.2f} m"
-                        if wave is not None
+                        if wave is not None and wave >= 1.5
                         else f"Modeled ocean current advisory: {current:.2f} km/h"
+                        if current is not None
+                        else "Modeled marine sea-state advisory"
                     ),
                     summary=(
                         f"Open-Meteo Marine ({point.model}) grid cell "

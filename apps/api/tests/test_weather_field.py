@@ -79,10 +79,11 @@ def test_weather_field_returns_model_data_and_caches_within_ttl() -> None:
     assert first.stations[0].wave_height_m == 1.35
     assert len(calls) == 2
 
-    # Within 15 min live TTL: served without new upstream call
+    # Within 15 min TTL: served from cache without new upstream call, honestly labeled CACHED
     clock[0] += timedelta(minutes=5)
     second = service.get_weather_field()
-    assert second.source_state == "LIVE"
+    assert second.source_state == "CACHED"
+    assert second.cache_age_seconds == 5 * 60
     assert len(calls) == 2
 
 

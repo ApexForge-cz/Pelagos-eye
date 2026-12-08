@@ -27,6 +27,7 @@ class SourceStatusService:
     ) -> None:
         self._repository = repository
         self._now = now or (lambda: datetime.now(UTC))
+        self._availability_cache: dict[str, SourceAvailabilitySnapshot] | None = None
 
     def list_sources(self) -> list[SourceStatus]:
         results: list[SourceStatus] = []
@@ -89,17 +90,19 @@ class SourceStatusService:
         return results
 
     def get_source_availability(self, slug: str) -> SourceAvailabilitySnapshot | None:
-        status = next((source for source in self.list_sources() if source.slug == slug), None)
-        if status is None:
-            return None
-        return SourceAvailabilitySnapshot(
-            state=cast(
-                Literal["LIVE", "CACHED", "DELAYED", "OFFLINE"],
-                status.state,
-            ),
-            has_usable_data=status.has_usable_data,
-            cache_age_seconds=status.cache_age_seconds,
-        )
+        if self._availability_cache is None:
+            self._availability_cache = {
+                source.slug: SourceAvailabilitySnapshot(
+                    state=cast(
+                        Literal["LIVE", "CACHED", "DELAYED", "OFFLINE"],
+                        source.state,
+                    ),
+                    has_usable_data=source.has_usable_data,
+                    cache_age_seconds=source.cache_age_seconds,
+                )
+                for source in self.list_sources()
+            }
+        return self._availability_cache.get(slug)
 
 
 class SystemStatusService:

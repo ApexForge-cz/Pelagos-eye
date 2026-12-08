@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from oceanscope_api.core.errors import SourceDataUnavailableError
+from oceanscope_api.core.http import SingleFlight
 from oceanscope_api.ocean.provider import OPEN_METEO_MARINE_URL
 from oceanscope_api.ports.contracts import PortDataError
 from oceanscope_api.ports.download import HttpDownloader
@@ -163,7 +165,7 @@ class PointWeatherSnapshot:
     content_label: Literal["MODEL DATA"]
     source_state: Literal["LIVE", "CACHED"]
     cache_age_seconds: int | None
-    marine_coverage: Literal["COVERED", "NO COVERAGE"]
+    marine_coverage: Literal["COVERED", "NO COVERAGE", "DATA UNAVAILABLE"]
     attribution_text: str
     warning: str
     source_urls: tuple[str, ...]
@@ -229,9 +231,10 @@ class MarineWeatherFieldService:
         self._fetcher = fetcher or _default_json_fetcher
         self._now = now or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
+        self._singleflight = SingleFlight()
         self._cached_field: WeatherFieldSnapshot | None = None
         self._cached_global_grid: GlobalWeatherGridSnapshot | None = None
-        self._point_cache: dict[tuple[float, float], PointWeatherSnapshot] = {}
+        self._point_cache: OrderedDict[tuple[float, float], PointWeatherSnapshot] = OrderedDict()
 
     def get_weather_field(self, *, force_refresh: bool = False) -> WeatherFieldSnapshot:
         now = self._now()
@@ -244,8 +247,8 @@ class MarineWeatherFieldService:
                     generated_at=now,
                     retrieved_at=cached.retrieved_at,
                     content_label="MODEL DATA",
-                    source_state="LIVE",
-                    cache_age_seconds=None,
+                    source_state="CACHED",
+                    cache_age_seconds=age,
                     attribution_text=cached.attribution_text,
                     warning=cached.warning,
                     source_urls=cached.source_urls,
@@ -253,24 +256,33 @@ class MarineWeatherFieldService:
                 )
 
         try:
-            fresh = self._fetch_weather_field(now)
+            fresh = self._singleflight.do(
+                "weather-field",
+                lambda: self._fetch_weather_field(self._now()),
+            )
             with self._lock:
-                self._cached_field = fresh
+                if (
+                    self._cached_field is None
+                    or fresh.retrieved_at >= self._cached_field.retrieved_at
+                ):
+                    self._cached_field = fresh
             return fresh
         except SourceDataUnavailableError:
-            if cached is not None:
-                age = int(max(0.0, (now - cached.retrieved_at).total_seconds()))
+            with self._lock:
+                latest_cached = self._cached_field or cached
+            if latest_cached is not None:
+                age = int(max(0.0, (now - latest_cached.retrieved_at).total_seconds()))
                 if age <= FIELD_CACHE_TTL.total_seconds():
                     return WeatherFieldSnapshot(
                         generated_at=now,
-                        retrieved_at=cached.retrieved_at,
+                        retrieved_at=latest_cached.retrieved_at,
                         content_label="MODEL DATA",
                         source_state="CACHED",
                         cache_age_seconds=age,
-                        attribution_text=cached.attribution_text,
-                        warning=cached.warning,
-                        source_urls=cached.source_urls,
-                        stations=cached.stations,
+                        attribution_text=latest_cached.attribution_text,
+                        warning=latest_cached.warning,
+                        source_urls=latest_cached.source_urls,
+                        stations=latest_cached.stations,
                     )
             raise
 
@@ -281,9 +293,12 @@ class MarineWeatherFieldService:
         longitude: float,
     ) -> PointWeatherSnapshot:
         now = self._now()
-        key = (round(latitude * 4) / 4, round(longitude * 4) / 4)
+        # 0.05 deg (~5.5 km) quantization avoids bleeding inland NO COVERAGE onto offshore cells
+        key = (round(latitude * 20) / 20, round(longitude * 20) / 20)
         with self._lock:
             cached = self._point_cache.get(key)
+            if cached is not None:
+                self._point_cache.move_to_end(key)
         if cached is not None:
             age = int(max(0.0, (now - cached.retrieved_at).total_seconds()))
             if age <= POINT_CACHE_TTL.total_seconds():
@@ -295,8 +310,8 @@ class MarineWeatherFieldService:
                     grid_latitude=cached.grid_latitude,
                     grid_longitude=cached.grid_longitude,
                     content_label="MODEL DATA",
-                    source_state="CACHED" if age > 60 else "LIVE",
-                    cache_age_seconds=age if age > 60 else None,
+                    source_state="CACHED",
+                    cache_age_seconds=age,
                     marine_coverage=cached.marine_coverage,
                     attribution_text=cached.attribution_text,
                     warning=cached.warning,
@@ -304,12 +319,17 @@ class MarineWeatherFieldService:
                     hours=cached.hours,
                 )
 
-        fresh = self._fetch_point_weather(latitude=latitude, longitude=longitude, now=now)
+        fresh = self._singleflight.do(
+            f"point:{key[0]}:{key[1]}",
+            lambda: self._fetch_point_weather(
+                latitude=latitude, longitude=longitude, now=self._now()
+            ),
+        )
         with self._lock:
-            if len(self._point_cache) >= MAX_POINT_CACHE_ENTRIES:
-                oldest_key = next(iter(self._point_cache))
-                del self._point_cache[oldest_key]
             self._point_cache[key] = fresh
+            self._point_cache.move_to_end(key)
+            while len(self._point_cache) > MAX_POINT_CACHE_ENTRIES:
+                self._point_cache.popitem(last=False)
         return fresh
 
     def get_global_grid(self, *, force_refresh: bool = False) -> GlobalWeatherGridSnapshot:
@@ -323,8 +343,8 @@ class MarineWeatherFieldService:
                     generated_at=now,
                     retrieved_at=cached.retrieved_at,
                     content_label="MODEL DATA",
-                    source_state="LIVE",
-                    cache_age_seconds=None,
+                    source_state="CACHED",
+                    cache_age_seconds=age,
                     attribution_text=cached.attribution_text,
                     warning=cached.warning,
                     source_urls=cached.source_urls,
@@ -334,26 +354,35 @@ class MarineWeatherFieldService:
                 )
 
         try:
-            fresh = self._fetch_global_grid(now)
+            fresh = self._singleflight.do(
+                "global-grid",
+                lambda: self._fetch_global_grid(self._now()),
+            )
             with self._lock:
-                self._cached_global_grid = fresh
+                if (
+                    self._cached_global_grid is None
+                    or fresh.retrieved_at >= self._cached_global_grid.retrieved_at
+                ):
+                    self._cached_global_grid = fresh
             return fresh
         except SourceDataUnavailableError:
-            if cached is not None:
-                age = int(max(0.0, (now - cached.retrieved_at).total_seconds()))
+            with self._lock:
+                latest_cached = self._cached_global_grid or cached
+            if latest_cached is not None:
+                age = int(max(0.0, (now - latest_cached.retrieved_at).total_seconds()))
                 if age <= GLOBAL_GRID_CACHE_TTL.total_seconds():
                     return GlobalWeatherGridSnapshot(
                         generated_at=now,
-                        retrieved_at=cached.retrieved_at,
+                        retrieved_at=latest_cached.retrieved_at,
                         content_label="MODEL DATA",
                         source_state="CACHED",
                         cache_age_seconds=age,
-                        attribution_text=cached.attribution_text,
-                        warning=cached.warning,
-                        source_urls=cached.source_urls,
-                        latitudes=cached.latitudes,
-                        longitudes=cached.longitudes,
-                        cells=cached.cells,
+                        attribution_text=latest_cached.attribution_text,
+                        warning=latest_cached.warning,
+                        source_urls=latest_cached.source_urls,
+                        latitudes=latest_cached.latitudes,
+                        longitudes=latest_cached.longitudes,
+                        cells=latest_cached.cells,
                     )
             raise
 
@@ -490,6 +519,8 @@ class MarineWeatherFieldService:
             m_cur: dict[str, Any] = raw_m_cur if isinstance(raw_m_cur, dict) else {}
 
             observed_at = _as_iso_utc(w_cur.get("time")) or _as_iso_utc(m_cur.get("time"))
+            m_lat = _opt_float(m_doc.get("latitude"))
+            m_lon = _opt_float(m_doc.get("longitude"))
             stations.append(
                 WeatherFieldStation(
                     station_id=spec.station_id,
@@ -497,10 +528,10 @@ class MarineWeatherFieldService:
                     region=spec.region,
                     latitude=spec.latitude,
                     longitude=spec.longitude,
-                    grid_latitude=_opt_float(m_doc.get("latitude"))
-                    or _opt_float(w_doc.get("latitude")),
-                    grid_longitude=_opt_float(m_doc.get("longitude"))
-                    or _opt_float(w_doc.get("longitude")),
+                    grid_latitude=m_lat if m_lat is not None else _opt_float(w_doc.get("latitude")),
+                    grid_longitude=(
+                        m_lon if m_lon is not None else _opt_float(w_doc.get("longitude"))
+                    ),
                     observed_at=observed_at,
                     wind_speed_kn=_opt_float(w_cur.get("wind_speed_10m")),
                     wind_direction_deg=_opt_float(w_cur.get("wind_direction_10m")),
@@ -571,6 +602,7 @@ class MarineWeatherFieldService:
 
         m_hourly: dict[str, Any] = {}
         marine_doc: dict[str, Any] = {}
+        marine_fetch_failed = False
         try:
             raw_m = self._fetcher(marine_url)
             if isinstance(raw_m, dict) and isinstance(raw_m.get("hourly"), dict):
@@ -579,6 +611,7 @@ class MarineWeatherFieldService:
         except SourceDataUnavailableError:
             marine_doc = {}
             m_hourly = {}
+            marine_fetch_failed = True
 
         hours: list[PointWeatherHour] = []
         has_marine_values = False
@@ -610,19 +643,24 @@ class MarineWeatherFieldService:
                 )
             )
 
+        pm_lat = _opt_float(marine_doc.get("latitude"))
+        pm_lon = _opt_float(marine_doc.get("longitude"))
+        marine_cov: Literal["COVERED", "NO COVERAGE", "DATA UNAVAILABLE"] = (
+            "COVERED"
+            if has_marine_values
+            else ("DATA UNAVAILABLE" if marine_fetch_failed else "NO COVERAGE")
+        )
         return PointWeatherSnapshot(
             generated_at=now,
             retrieved_at=now,
             requested_latitude=latitude,
             requested_longitude=longitude,
-            grid_latitude=_opt_float(marine_doc.get("latitude"))
-            or _opt_float(wind_doc.get("latitude")),
-            grid_longitude=_opt_float(marine_doc.get("longitude"))
-            or _opt_float(wind_doc.get("longitude")),
+            grid_latitude=pm_lat if pm_lat is not None else _opt_float(wind_doc.get("latitude")),
+            grid_longitude=pm_lon if pm_lon is not None else _opt_float(wind_doc.get("longitude")),
             content_label="MODEL DATA",
             source_state="LIVE",
-            cache_age_seconds=None,
-            marine_coverage="COVERED" if has_marine_values else "NO COVERAGE",
+            cache_age_seconds=0,
+            marine_coverage=marine_cov,
             attribution_text=OPEN_METEO_ATTRIBUTION,
             warning=OPEN_METEO_WARNING,
             source_urls=(OPEN_METEO_WEATHER_URL, OPEN_METEO_MARINE_URL),
@@ -660,9 +698,13 @@ def _as_iso_utc(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
-    if text.endswith("Z") or "+" in text[10:]:
-        return text
-    return f"{text}:00Z" if len(text) == 16 else f"{text}Z"
+    try:
+        normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.fromisoformat(normalized)
+        utc_dt = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        return utc_dt.isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return f"{text}:00Z" if len(text) == 16 else f"{text}Z"
 
 
 _default_weather_field_service = MarineWeatherFieldService()

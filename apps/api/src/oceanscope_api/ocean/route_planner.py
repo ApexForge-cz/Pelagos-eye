@@ -111,10 +111,28 @@ def _slerp_waypoints(
     omega = math.acos(dot)
 
     pts: list[RouteWaypoint] = []
+    # For antipodal / near-antipodal pairs (omega ~ pi), pick a deterministic orthogonal tangent
+    # vector so SLERP stays cleanly on a unit great circle instead of collapsing to (0, 0, 0).
+    antipodal_tangent: tuple[float, float, float] | None = None
+    if math.pi - omega < 1e-4:
+        ref = (0.0, 0.0, 1.0) if abs(v1[2]) < 0.9 else (1.0, 0.0, 0.0)
+        cx = v1[1] * ref[2] - v1[2] * ref[1]
+        cy = v1[2] * ref[0] - v1[0] * ref[2]
+        cz = v1[0] * ref[1] - v1[1] * ref[0]
+        cmag = math.sqrt(cx * cx + cy * cy + cz * cz) or 1.0
+        antipodal_tangent = (cx / cmag, cy / cmag, cz / cmag)
+
     for idx in range(samples):
         t = idx / max(1, samples - 1)
         if omega < 1e-6:
             x, y, z = v1
+        elif antipodal_tangent is not None:
+            angle = t * omega
+            ca = math.cos(angle)
+            sa = math.sin(angle)
+            x = ca * v1[0] + sa * antipodal_tangent[0]
+            y = ca * v1[1] + sa * antipodal_tangent[1]
+            z = ca * v1[2] + sa * antipodal_tangent[2]
         else:
             sin_o = math.sin(omega)
             a = math.sin((1.0 - t) * omega) / sin_o
@@ -154,8 +172,13 @@ def build_great_circle_route_plan(
     bearing = _initial_bearing_deg(from_lat, from_lon, to_lat, to_lon)
     waypoints = _slerp_waypoints(from_lat, from_lon, to_lat, to_lon, dist_nm)
 
-    # Sample subset for corridor screening to keep O(N) fast (< 2ms)
-    screen_pts = waypoints[::3] if len(waypoints) > 6 else waypoints
+    # Use all 36 great-circle waypoints (including destination) so long routes have no blind gaps
+    screen_pts = waypoints
+    if dist_km > 7200.0:
+        dense_count = min(120, max(ROUTE_SAMPLES, int(dist_km // 180) + 1))
+        screen_pts = _slerp_waypoints(
+            from_lat, from_lon, to_lat, to_lon, dist_nm, samples=dense_count
+        )
 
     weather_state: Literal["LIVE", "CACHED", "OFFLINE"] = "OFFLINE"
     max_wind: float | None = None
@@ -260,8 +283,8 @@ def build_great_circle_route_plan(
         for lbl, spd in presets
     )
 
-    f_label = (from_label or f"{from_lat:.2f}°, {from_lon:.2f}°").strip()
-    t_label = (to_label or f"{to_lat:.2f}°, {to_lon:.2f}°").strip()
+    f_label = (from_label or "").strip() or f"{from_lat:.2f}°, {from_lon:.2f}°"
+    t_label = (to_label or "").strip() or f"{to_lat:.2f}°, {to_lon:.2f}°"
 
     return RoutePlanSnapshot(
         generated_at=now,

@@ -94,7 +94,7 @@ class CoverageEntryResponse(BaseModel):
     display_name: str
     source_state: SourceStateLiteral
     availability: Literal["AVAILABLE", "DATA UNAVAILABLE"]
-    coverage_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA"]
+    coverage_status: Literal["COVERED", "PARTIAL", "NO COVERAGE", "MODEL DATA", "DATA UNAVAILABLE"]
     data_version: str | None
     note: str
 

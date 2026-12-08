@@ -4,6 +4,7 @@ import json
 import math
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -245,7 +246,9 @@ class AviationFlightService:
         self._lock = threading.Lock()
         self._singleflight = SingleFlight()
         self._snapshot: LiveFlightsSnapshot | None = None
-        self._route_cache: dict[str, tuple[datetime, FlightRouteRecord | None]] = {}
+        self._route_cache: OrderedDict[str, tuple[datetime, FlightRouteRecord | None]] = (
+            OrderedDict()
+        )
 
     def get_live_flights(self, *, force_refresh: bool = False) -> LiveFlightsSnapshot:
         now = self._now()
@@ -334,6 +337,8 @@ class AviationFlightService:
     def _resolve_callsign_route(self, callsign: str, now: datetime) -> FlightRouteRecord | None:
         with self._lock:
             entry = self._route_cache.get(callsign)
+            if entry is not None:
+                self._route_cache.move_to_end(callsign)
         if entry is not None:
             cached_at, route = entry
             ttl = ROUTE_CACHE_TTL if route is not None else ROUTE_MISS_TTL
@@ -349,6 +354,9 @@ class AviationFlightService:
 
         with self._lock:
             self._route_cache[callsign] = (now, route)
+            self._route_cache.move_to_end(callsign)
+            while len(self._route_cache) > 2048:
+                self._route_cache.popitem(last=False)
         return route
 
     def _fetch_fresh_snapshot(self, now: datetime) -> LiveFlightsSnapshot:
@@ -380,7 +388,8 @@ class AviationFlightService:
             if len(deduped) >= MAX_TOTAL_AIRCRAFT:
                 break
 
-        # Pick a balanced set of commercial callsigns across hubs for route resolution
+        # First serve already-cached routes for ALL aircraft without consuming upstream budget
+        resolved_routes: dict[str, FlightRouteRecord | None] = {}
         callsigns_to_resolve: list[str] = []
         per_hub_budget: dict[str, int] = {}
         max_per_hub_routes = max(3, MAX_ROUTES_PER_REFRESH // max(1, len(self._hubs)))
@@ -388,16 +397,25 @@ class AviationFlightService:
             cs = _clean_str(item.get("flight"))
             if not cs or not _COMMERCIAL_CALLSIGN_RE.match(cs):
                 continue
-            if per_hub_budget.get(hub.hub_id, 0) >= max_per_hub_routes:
+            if cs in resolved_routes or cs in callsigns_to_resolve:
                 continue
-            if cs in callsigns_to_resolve:
+            with self._lock:
+                cached_entry = self._route_cache.get(cs)
+                if cached_entry is not None:
+                    self._route_cache.move_to_end(cs)
+            if cached_entry is not None:
+                cached_at, cached_route = cached_entry
+                ttl = ROUTE_CACHE_TTL if cached_route is not None else ROUTE_MISS_TTL
+                if (now - cached_at) <= ttl:
+                    resolved_routes[cs] = cached_route
+                    continue
+            if len(callsigns_to_resolve) >= MAX_ROUTES_PER_REFRESH:
+                continue
+            if per_hub_budget.get(hub.hub_id, 0) >= max_per_hub_routes:
                 continue
             callsigns_to_resolve.append(cs)
             per_hub_budget[hub.hub_id] = per_hub_budget.get(hub.hub_id, 0) + 1
-            if len(callsigns_to_resolve) >= MAX_ROUTES_PER_REFRESH:
-                break
 
-        resolved_routes: dict[str, FlightRouteRecord | None] = {}
         if callsigns_to_resolve:
             with ThreadPoolExecutor(max_workers=6) as pool:
                 route_futures = {
@@ -424,6 +442,8 @@ class AviationFlightService:
             route = resolved_routes.get(callsign) if callsign is not None else None
             if route is not None:
                 routed_count += 1
+            seen_pos = _as_float(item.get("seen_pos"))
+            seen_val = seen_pos if seen_pos is not None else _as_float(item.get("seen"))
             records.append(
                 LiveAircraftRecord(
                     icao_hex=hex_code,
@@ -440,7 +460,7 @@ class AviationFlightService:
                     track_deg=_as_float(item.get("track")),
                     vertical_rate_fpm=_as_int(item.get("baro_rate")),
                     squawk=_clean_str(item.get("squawk")),
-                    seen_seconds=_as_float(item.get("seen_pos") or item.get("seen")),
+                    seen_seconds=seen_val,
                     route=route,
                 )
             )

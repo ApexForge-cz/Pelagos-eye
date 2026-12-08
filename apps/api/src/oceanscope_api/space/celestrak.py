@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -251,6 +252,8 @@ def _match_satellite(
     obj_name: str,
 ) -> tuple[str, Literal["station", "ocean", "weather"]] | None:
     upper = obj_name.upper().strip()
+    if " DEB" in upper or upper.endswith(" DEB") or " R/B" in upper or upper.endswith(" R/B"):
+        return None
     for prefix, zh_name, category in _PRIORITY_MATCHERS:
         if upper == prefix or upper.startswith(prefix):
             return zh_name, category
@@ -276,7 +279,12 @@ def _build_orbit_record(
         return None
 
     epoch_dt = _parse_epoch(entry.get("EPOCH"))
-    if epoch_dt is None or mean_motion <= 1.0 or not (0.0 <= ecc < 0.25):
+    if (
+        epoch_dt is None
+        or not all(math.isfinite(val) for val in (mean_motion, ecc, incl, raan, argp, mean_anom))
+        or mean_motion <= 1.0
+        or not (0.0 <= ecc < 0.25)
+    ):
         return None
 
     period_min = 1440.0 / mean_motion
@@ -343,6 +351,9 @@ class CelesTrakSatelliteService:
         self._lock = threading.Lock()
         self._singleflight = SingleFlight()
         self._raw_cache: tuple[datetime, list[dict[str, Any]]] | None = None
+        self._pass_cache: OrderedDict[
+            tuple[float, float, int, float], tuple[datetime, SatellitePassesSnapshot]
+        ] = OrderedDict()
 
     def get_satellites(self, *, force_refresh: bool = False) -> SatellitesSnapshot:
         now = self._now()
@@ -451,7 +462,32 @@ class CelesTrakSatelliteService:
     ) -> SatellitePassesSnapshot:
         """Predict upcoming satellite overhead passes for a ground observer using GP ephemeris."""
         now = self._now()
+        clamped_hours = max(1, min(hours, 48))
+        pass_key = (
+            round(latitude, 1),
+            round(longitude, 1),
+            clamped_hours,
+            round(min_elevation_deg, 1),
+        )
         with self._lock:
+            cached_pass = self._pass_cache.get(pass_key)
+            if cached_pass is not None and (now - cached_pass[0]) <= timedelta(minutes=5):
+                self._pass_cache.move_to_end(pass_key)
+                snap = cached_pass[1]
+                return SatellitePassesSnapshot(
+                    generated_at=now,
+                    retrieved_at=snap.retrieved_at,
+                    observer_latitude=round(latitude, 4),
+                    observer_longitude=round(longitude, 4),
+                    horizon_hours=clamped_hours,
+                    min_elevation_deg=min_elevation_deg,
+                    content_label="MODEL DATA",
+                    source_state="CACHED",
+                    attribution_text=snap.attribution_text,
+                    warning=snap.warning,
+                    total_passes=snap.total_passes,
+                    passes=snap.passes,
+                )
             cached = self._raw_cache
 
         if cached is not None and (now - cached[0]) <= GP_LIVE_TTL:
@@ -459,14 +495,19 @@ class CelesTrakSatelliteService:
             source_state: Literal["LIVE", "CACHED"] = "CACHED"
         else:
             try:
-                entries = self._fetch_raw_gp_entries()
-                retrieved_at = now
+                retrieved_at, entries = self._singleflight.do(
+                    "celestrak-gp",
+                    lambda: (self._now(), self._fetch_raw_gp_entries()),
+                )
                 source_state = "LIVE"
                 with self._lock:
-                    self._raw_cache = (now, entries)
+                    if self._raw_cache is None or retrieved_at >= self._raw_cache[0]:
+                        self._raw_cache = (retrieved_at, entries)
             except Exception as exc:
-                if cached is not None and (now - cached[0]) <= GP_STALE_TTL:
-                    retrieved_at, entries = cached
+                with self._lock:
+                    latest_cached = self._raw_cache or cached
+                if latest_cached is not None and (now - latest_cached[0]) <= GP_STALE_TTL:
+                    retrieved_at, entries = latest_cached
                     source_state = "CACHED"
                 else:
                     raise SourceDataUnavailableError(
@@ -486,8 +527,9 @@ class CelesTrakSatelliteService:
         obs_y = EARTH_MEAN_RADIUS_KM * up_y
         obs_z = EARTH_MEAN_RADIUS_KM * up_z
 
-        step_sec = 60
-        total_steps = max(60, min(hours, 48) * 60)
+        # 20s sampling catches short high-elevation (up to 60 deg) LEO zenith passes accurately
+        step_sec = 20
+        total_steps = clamped_hours * (3600 // step_sec)
         seen_norad: set[int] = set()
         found_passes: list[SatellitePassEvent] = []
 
@@ -523,7 +565,14 @@ class CelesTrakSatelliteService:
             except (KeyError, TypeError, ValueError):
                 continue
             epoch_dt = _parse_epoch(entry.get("EPOCH"))
-            if epoch_dt is None or mean_motion <= 1.0 or not (0.0 <= ecc < 0.25):
+            if (
+                epoch_dt is None
+                or not all(
+                    math.isfinite(val) for val in (mean_motion, ecc, incl, raan, argp, mean_anom)
+                )
+                or mean_motion <= 1.0
+                or not (0.0 <= ecc < 0.25)
+            ):
                 continue
 
             in_pass = False
@@ -576,35 +625,51 @@ class CelesTrakSatelliteService:
                     )
                 elif in_pass:
                     in_pass = False
-                    set_dt = sample_dt
-                    duration = max(step_sec, int((set_dt - rise_dt).total_seconds()))
                     found_passes.append(
-                        SatellitePassEvent(
+                        _build_pass_event(
                             norad_id=norad_id,
                             object_name=obj_name,
                             display_name=display_name,
                             category=category,
                             rise_at=rise_dt,
                             max_elevation_at=max_el_dt,
-                            set_at=set_dt,
-                            duration_seconds=duration,
-                            max_elevation_deg=round(max_el, 1),
-                            min_slant_range_km=round(min_range, 1),
-                            arc_points=tuple(arc_buf[:24]),
+                            set_at=sample_dt,
+                            step_sec=step_sec,
+                            max_elevation_deg=max_el,
+                            min_slant_range_km=min_range,
+                            arc_buf=arc_buf,
                         )
                     )
                     passes_for_sat += 1
                     if passes_for_sat >= 3:
                         break
 
+            # Flush any pass still above the elevation threshold at the horizon end
+            if in_pass and passes_for_sat < 3:
+                found_passes.append(
+                    _build_pass_event(
+                        norad_id=norad_id,
+                        object_name=obj_name,
+                        display_name=display_name,
+                        category=category,
+                        rise_at=rise_dt,
+                        max_elevation_at=max_el_dt,
+                        set_at=now + timedelta(seconds=total_steps * step_sec),
+                        step_sec=step_sec,
+                        max_elevation_deg=max_el,
+                        min_slant_range_km=min_range,
+                        arc_buf=arc_buf,
+                    )
+                )
+
         found_passes.sort(key=lambda p: (p.rise_at, -p.max_elevation_deg))
         trimmed = found_passes[:16]
-        return SatellitePassesSnapshot(
+        snapshot = SatellitePassesSnapshot(
             generated_at=now,
             retrieved_at=retrieved_at,
             observer_latitude=round(latitude, 4),
             observer_longitude=round(longitude, 4),
-            horizon_hours=hours,
+            horizon_hours=clamped_hours,
             min_elevation_deg=min_elevation_deg,
             content_label="MODEL DATA",
             source_state=source_state,
@@ -613,6 +678,48 @@ class CelesTrakSatelliteService:
             total_passes=len(trimmed),
             passes=tuple(trimmed),
         )
+        with self._lock:
+            self._pass_cache[pass_key] = (now, snapshot)
+            self._pass_cache.move_to_end(pass_key)
+            while len(self._pass_cache) > 64:
+                self._pass_cache.popitem(last=False)
+        return snapshot
+
+
+def _build_pass_event(
+    *,
+    norad_id: int,
+    object_name: str,
+    display_name: str,
+    category: Literal["station", "ocean", "weather"],
+    rise_at: datetime,
+    max_elevation_at: datetime,
+    set_at: datetime,
+    step_sec: int,
+    max_elevation_deg: float,
+    min_slant_range_km: float,
+    arc_buf: list[OrbitPoint],
+) -> SatellitePassEvent:
+    duration = max(step_sec, int((set_at - rise_at).total_seconds()))
+    n_arc = len(arc_buf)
+    sampled_arc = (
+        tuple(arc_buf[round(i * (n_arc - 1) / 23)] for i in range(24))
+        if n_arc > 24
+        else tuple(arc_buf)
+    )
+    return SatellitePassEvent(
+        norad_id=norad_id,
+        object_name=object_name,
+        display_name=display_name,
+        category=category,
+        rise_at=rise_at,
+        max_elevation_at=max_elevation_at,
+        set_at=set_at,
+        duration_seconds=duration,
+        max_elevation_deg=round(max_elevation_deg, 1),
+        min_slant_range_km=round(min_slant_range_km, 1),
+        arc_points=sampled_arc,
+    )
 
 
 _default_satellite_service = CelesTrakSatelliteService()

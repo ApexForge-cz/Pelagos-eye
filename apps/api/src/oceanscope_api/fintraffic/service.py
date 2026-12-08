@@ -220,7 +220,10 @@ class FintrafficAisService:
             return self._slice_snapshot(cached, now, bounded_limit, as_cached=True)
 
         try:
-            fresh = self._singleflight.do("fintraffic", lambda: self._fetch_fresh(self._now()))
+            fresh = self._singleflight.do(
+                "fintraffic",
+                lambda: self._fetch_fresh(self._now(), force_refresh=force_refresh),
+            )
         except Exception as exc:
             with self._lock:
                 latest_cached = self._snapshot or cached
@@ -237,6 +240,30 @@ class FintrafficAisService:
             if self._snapshot is None or fresh.retrieved_at >= self._snapshot.retrieved_at:
                 self._snapshot = fresh
         return self._slice_snapshot(fresh, now, bounded_limit, as_cached=False)
+
+    def get_full_snapshot(self, *, force_refresh: bool = False) -> FintrafficSnapshot:
+        """Return full cached/live vessel snapshot without the 1,000-vessel slice for joins."""
+        snap = self.get_snapshot(force_refresh=force_refresh, limit=1000)
+        with self._lock:
+            full = self._snapshot
+        if full is None:
+            return snap
+        return FintrafficSnapshot(
+            generated_at=snap.generated_at,
+            retrieved_at=full.retrieved_at,
+            data_updated_at=full.data_updated_at,
+            source_state=snap.source_state,
+            cache_age_seconds=snap.cache_age_seconds,
+            attribution_text=full.attribution_text,
+            coverage=full.coverage,
+            warning=full.warning,
+            source_urls=full.source_urls,
+            total_live_vessels=full.total_live_vessels,
+            returned_vessels=len(full.vessels),
+            total_port_calls=full.total_port_calls,
+            vessels=full.vessels,
+            port_calls=full.port_calls,
+        )
 
     def _slice_snapshot(
         self,
@@ -265,15 +292,19 @@ class FintrafficAisService:
             port_calls=snap.port_calls,
         )
 
-    def _load_vessel_meta(self, now: datetime) -> dict[str, dict[str, Any]]:
+    def _load_vessel_meta(
+        self, now: datetime, *, force_refresh: bool = False
+    ) -> dict[str, dict[str, Any]]:
         with self._lock:
             cached = self._meta_cache
-        if cached is not None and (now - cached[0]) <= VESSEL_META_TTL:
+        if not force_refresh and cached is not None and (now - cached[0]) <= VESSEL_META_TTL:
             return cached[1]
         try:
             payload = self._fetch_json(FINTRAFFIC_VESSELS_URL)
             if not isinstance(payload, list):
-                return cached[1] if cached is not None else {}
+                if cached is not None and (now - cached[0]) <= timedelta(hours=6):
+                    return cached[1]
+                return {}
             mapping: dict[str, dict[str, Any]] = {}
             for item in payload:
                 if not isinstance(item, dict):
@@ -286,20 +317,28 @@ class FintrafficAisService:
                 self._meta_cache = (now, mapping)
             return mapping
         except Exception:
-            return cached[1] if cached is not None else {}
+            if cached is not None and (now - cached[0]) <= timedelta(hours=6):
+                return cached[1]
+            return {}
 
-    def _load_port_calls(self, now: datetime) -> tuple[int, tuple[FintrafficPortCallRecord, ...]]:
+    def _load_port_calls(
+        self, now: datetime, *, force_refresh: bool = False
+    ) -> tuple[int, tuple[FintrafficPortCallRecord, ...]]:
         with self._lock:
             cached = self._port_calls_cache
-        if cached is not None and (now - cached[0]) <= PORT_CALLS_TTL:
+        if not force_refresh and cached is not None and (now - cached[0]) <= PORT_CALLS_TTL:
             return cached[1], cached[2]
         try:
             payload = self._fetch_json(FINTRAFFIC_PORT_CALLS_URL)
             if not isinstance(payload, dict):
-                return (cached[1], cached[2]) if cached is not None else (0, ())
+                if cached is not None and (now - cached[0]) <= timedelta(hours=2):
+                    return cached[1], cached[2]
+                return 0, ()
             raw_calls = payload.get("portCalls")
             if not isinstance(raw_calls, list):
-                return (cached[1], cached[2]) if cached is not None else (0, ())
+                if cached is not None and (now - cached[0]) <= timedelta(hours=2):
+                    return cached[1], cached[2]
+                return 0, ()
             parsed: list[FintrafficPortCallRecord] = []
             for item in raw_calls:
                 if not isinstance(item, dict):
@@ -334,13 +373,15 @@ class FintrafficAisService:
                 self._port_calls_cache = (now, result[0], result[1])
             return result
         except Exception:
-            return (cached[1], cached[2]) if cached is not None else (0, ())
+            if cached is not None and (now - cached[0]) <= timedelta(hours=2):
+                return cached[1], cached[2]
+            return 0, ()
 
-    def _fetch_fresh(self, now: datetime) -> FintrafficSnapshot:
+    def _fetch_fresh(self, now: datetime, *, force_refresh: bool = False) -> FintrafficSnapshot:
         with ThreadPoolExecutor(max_workers=3) as pool:
             loc_fut = pool.submit(self._fetch_json, FINTRAFFIC_LOCATIONS_URL)
-            meta_fut = pool.submit(self._load_vessel_meta, now)
-            pc_fut = pool.submit(self._load_port_calls, now)
+            meta_fut = pool.submit(self._load_vessel_meta, now, force_refresh=force_refresh)
+            pc_fut = pool.submit(self._load_port_calls, now, force_refresh=force_refresh)
             loc_payload = loc_fut.result()
             meta_map = meta_fut.result()
             total_pc, port_calls = pc_fut.result()
@@ -351,7 +392,7 @@ class FintrafficAisService:
         if not isinstance(raw_features, list):
             raise RuntimeError("Fintraffic locations payload missing features")
 
-        vessels: list[FintrafficVesselRecord] = []
+        vessels_by_mmsi: dict[str, FintrafficVesselRecord] = {}
         for feature in raw_features:
             if not isinstance(feature, dict):
                 continue
@@ -376,31 +417,43 @@ class FintrafficAisService:
             heading = _as_int(props.get("heading"))
             if heading is not None and (heading < 0 or heading > 359):
                 heading = None
+            sog = _as_float(props.get("sog"))
+            if sog is not None and (sog < 0.0 or sog >= 102.25):
+                sog = None
+            cog = _as_float(props.get("cog"))
+            if cog is not None and (cog < 0.0 or cog >= 360.0):
+                cog = None
             draught_dm = _as_float(meta.get("draught"))
             draught_m = round(draught_dm / 10.0, 1) if draught_dm and draught_dm > 0 else None
+            pos_ts = _parse_epoch_ms(props.get("timestampExternal"))
+            existing = vessels_by_mmsi.get(mmsi)
+            if (
+                existing is not None
+                and existing.position_timestamp is not None
+                and (pos_ts is None or pos_ts <= existing.position_timestamp)
+            ):
+                continue
 
-            vessels.append(
-                FintrafficVesselRecord(
-                    mmsi=mmsi,
-                    name=_clean_str(meta.get("name")),
-                    imo=_as_int(meta.get("imo")),
-                    call_sign=_clean_str(meta.get("callSign")),
-                    ship_type_code=ship_type_code,
-                    ship_type_label=_describe_ship_type(ship_type_code),
-                    destination=_clean_str(meta.get("destination")),
-                    draught_m=draught_m,
-                    latitude=round(lat, 5),
-                    longitude=round(lon, 5),
-                    sog_kn=_as_float(props.get("sog")),
-                    cog_deg=_as_float(props.get("cog")),
-                    heading_deg=heading,
-                    nav_status_code=nav_code,
-                    nav_status_label=_NAV_STATUS_LABELS.get(nav_code)
-                    if nav_code is not None
-                    else None,
-                    position_timestamp=_parse_epoch_ms(props.get("timestampExternal")),
-                )
+            vessels_by_mmsi[mmsi] = FintrafficVesselRecord(
+                mmsi=mmsi,
+                name=_clean_str(meta.get("name")),
+                imo=_as_int(meta.get("imo")),
+                call_sign=_clean_str(meta.get("callSign")),
+                ship_type_code=ship_type_code,
+                ship_type_label=_describe_ship_type(ship_type_code),
+                destination=_clean_str(meta.get("destination")),
+                draught_m=draught_m,
+                latitude=round(lat, 5),
+                longitude=round(lon, 5),
+                sog_kn=sog,
+                cog_deg=cog,
+                heading_deg=heading,
+                nav_status_code=nav_code,
+                nav_status_label=_NAV_STATUS_LABELS.get(nav_code) if nav_code is not None else None,
+                position_timestamp=pos_ts,
             )
+
+        vessels = list(vessels_by_mmsi.values())
 
         # Prioritize moving named vessels first so bounded slices maximize live operational insight
         vessels.sort(

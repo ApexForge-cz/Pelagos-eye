@@ -50,6 +50,7 @@ class UnLocodeParser:
 
     def parse(self, dataset: FetchedPortDataset) -> PortParseResult:
         records: list[NormalizedPortSourceRecord] = []
+        seen_keys: set[str] = set()
         issues: Counter[str] = Counter()
         received = 0
         rejected = 0
@@ -112,7 +113,11 @@ class UnLocodeParser:
                             )
                             if record is None:
                                 rejected += 1
+                            elif record.source_record_key in seen_keys:
+                                rejected += 1
+                                issues["duplicate"] += 1
                             else:
+                                seen_keys.add(record.source_record_key)
                                 records.append(record)
                             issues.update(record_issues)
         except BadZipFile as error:
@@ -144,17 +149,27 @@ class WorldPortIndexParser:
             raise PortSchemaError(f"WPI CSV is missing required columns: {sorted(missing)}")
 
         records: list[NormalizedPortSourceRecord] = []
+        seen_keys: set[str] = set()
         issues: Counter[str] = Counter()
         received = 0
         rejected = 0
         for row in reader:
-            if row is None or not any((value or "").strip() for value in row.values()):
+            if None in row:
+                received += 1
+                rejected += 1
+                issues["provider_revision"] += 1
+                continue
+            if not any((value or "").strip() for value in row.values() if isinstance(value, str)):
                 continue
             received += 1
             record, record_issues = _normalize_wpi_record(row)
             if record is None:
                 rejected += 1
+            elif record.source_record_key in seen_keys:
+                rejected += 1
+                issues["duplicate"] += 1
             else:
+                seen_keys.add(record.source_record_key)
                 records.append(record)
             issues.update(record_issues)
 

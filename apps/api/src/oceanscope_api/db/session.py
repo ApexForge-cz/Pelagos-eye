@@ -4,7 +4,8 @@ from collections.abc import Iterator
 from functools import lru_cache
 
 from sqlalchemy import Engine, create_engine, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SaTimeoutError
 from sqlalchemy.orm import Session
 
 from oceanscope_api.core.errors import DatabaseUnavailableError
@@ -16,7 +17,20 @@ def get_engine() -> Engine:
     database_url = get_settings().database_url
     if database_url is None:
         raise DatabaseUnavailableError("database is not configured")
-    return create_engine(database_url.get_secret_value(), pool_pre_ping=True)
+    raw_url = database_url.get_secret_value()
+    kwargs: dict[str, object] = {
+        "pool_pre_ping": True,
+        "pool_size": 10,
+        "max_overflow": 20,
+        "pool_recycle": 1800,
+        "pool_timeout": 15,
+    }
+    if raw_url.startswith("postgresql"):
+        kwargs["connect_args"] = {
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=15000",
+        }
+    return create_engine(raw_url, **kwargs)
 
 
 def get_session() -> Iterator[Session]:
@@ -25,7 +39,7 @@ def get_session() -> Iterator[Session]:
             yield session
     except DatabaseUnavailableError:
         raise
-    except SQLAlchemyError as error:
+    except (OperationalError, InterfaceError, SaTimeoutError) as error:
         raise DatabaseUnavailableError("database request failed") from error
 
 

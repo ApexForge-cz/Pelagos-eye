@@ -159,7 +159,7 @@ def _normalize_row(
     length = _optional_float(_value(row, columns, "Length"), 0, 500, flags=flags)
     width = _optional_float(_value(row, columns, "Width"), 0, 100, flags=flags)
     draft = _optional_float(_value(row, columns, "Draft"), 0, 30, flags=flags)
-    raw_record = dict(row)
+    raw_record = {str(k): v for k, v in row.items() if k is not None}
     fingerprint = hashlib.sha256(
         json.dumps(raw_record, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

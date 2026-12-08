@@ -197,7 +197,7 @@ export interface PointWeatherData {
   content_label: 'MODEL DATA'
   source_state: 'LIVE' | 'CACHED'
   cache_age_seconds: number | null
-  marine_coverage: 'COVERED' | 'NO COVERAGE'
+  marine_coverage: 'COVERED' | 'NO COVERAGE' | 'DATA UNAVAILABLE'
   attribution_text: string
   warning: string
   source_urls: string[]

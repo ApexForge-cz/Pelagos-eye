@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from oceanscope_api import __version__
 from oceanscope_api.core.auth import (
+    OperatorPrincipal,
     require_operator_access,
     sanitize_failure_reason,
 )
@@ -21,6 +22,7 @@ from oceanscope_api.earthquakes.contracts import EarthquakeDataError
 from oceanscope_api.earthquakes.parser import UsgsEarthquakeParser
 from oceanscope_api.earthquakes.provider import UsgsEarthquakeProvider
 from oceanscope_api.earthquakes.service import EarthquakeImportReport, EarthquakeImportService
+from oceanscope_api.ops.repository import NewAuditLogCommand, record_audit_safe
 from oceanscope_api.ports.contracts import PortDataError
 from oceanscope_api.ports.download import HttpDownloader
 from oceanscope_api.provenance.diagnostics import (
@@ -228,10 +230,10 @@ class EarthquakeRefreshResponse(BaseModel):
 @router.post(
     "/refresh/earthquakes",
     response_model=EarthquakeRefreshResponse,
-    dependencies=[Depends(require_operator_access)],
 )
 def refresh_earthquakes(
     request: Request,
+    principal: Annotated[OperatorPrincipal, Depends(require_operator_access)],
     session: Annotated[Session, Depends(get_session)],
     feed: Annotated[Literal["hour", "day"], Query()] = "day",
 ) -> EarthquakeRefreshResponse:
@@ -248,6 +250,8 @@ def refresh_earthquakes(
             "Earthquake refresh is cooling down; retry shortly.",
             retry_after_seconds=retry_after,
         )
+    client_host = request.client.host if request.client is not None else None
+    corr_id = request.headers.get("x-correlation-id")
     try:
         report = execute_earthquake_refresh(
             session,
@@ -255,7 +259,50 @@ def refresh_earthquakes(
             data_directory=settings.data_directory,
         )
     except (EarthquakeDataError, PortDataError) as error:
+        safe_err = sanitize_failure_reason(str(error)) or "USGS refresh failed"
+        record_audit_safe(
+            session,
+            NewAuditLogCommand(
+                actor_identity=principal.identity,
+                auth_scheme=principal.auth_scheme,
+                action="source.refresh",
+                resource_type="source",
+                resource_id=f"usgs:{feed}",
+                outcome="failed",
+                http_method=request.method,
+                path=request.url.path,
+                summary=f"USGS ({feed}) 地震同步失败: {safe_err}",
+                details={"feed": feed, "error": safe_err},
+                client_host=client_host,
+                correlation_id=corr_id,
+            ),
+        )
         raise SourceDataUnavailableError(f"USGS earthquake refresh failed: {error}") from error
+    record_audit_safe(
+        session,
+        NewAuditLogCommand(
+            actor_identity=principal.identity,
+            auth_scheme=principal.auth_scheme,
+            action="source.refresh",
+            resource_type="source",
+            resource_id=f"usgs:{feed}",
+            outcome="succeeded",
+            http_method=request.method,
+            path=request.url.path,
+            summary=(
+                f"USGS ({feed}) 地震同步成功: 接收 {report.records_received}, "
+                f"新增 {report.inserted}, 更新 {report.updated}"
+            ),
+            details={
+                "feed": feed,
+                "records_received": report.records_received,
+                "inserted": report.inserted,
+                "updated": report.updated,
+            },
+            client_host=client_host,
+            correlation_id=corr_id,
+        ),
+    )
     artifact_name = Path(report.artifact_reference).stem
     opaque_artifact_ref = f"sha256:{artifact_name}" if artifact_name else "recorded"
     return EarthquakeRefreshResponse(

@@ -17,6 +17,7 @@ export default defineConfig({
       '/history': apiTarget,
       '/intelligence': apiTarget,
       '/ocean': apiTarget,
+      '/ops': apiTarget,
       '/ports': apiTarget,
       '/risk': apiTarget,
       '/space': apiTarget,

@@ -191,7 +191,7 @@ function Start-Services {
 
     Write-Step '5/6' "Starting FastAPI backend (:$apiPort) & Vite 3D frontend (:$webPort)..."
 
-    if (-not (Test-HttpOk "http://127.0.0.1:$apiPort/health")) {
+    if (-not (Test-HttpOk "http://127.0.0.1:$apiPort/health/ready")) {
         $apiScript = Join-Path $runtimeDir 'run-api.ps1'
         $apiLog = Join-Path $runtimeDir 'api.log'
         $apiErr = Join-Path $runtimeDir 'api.err.log'
@@ -239,7 +239,7 @@ npm run dev --workspace @oceanscope/web -- --host 127.0.0.1 --port $webPort --st
     $apiOk = $false
     $webOk = $false
     for ($i = 0; $i -lt 30; $i++) {
-        if (-not $apiOk) { $apiOk = Test-HttpOk "http://127.0.0.1:$apiPort/ready" }
+        if (-not $apiOk) { $apiOk = Test-HttpOk "http://127.0.0.1:$apiPort/health/ready" }
         if (-not $webOk) { $webOk = Test-HttpOk "http://127.0.0.1:$webPort/" }
         if ($apiOk -and $webOk) { break }
         Start-Sleep -Seconds 1

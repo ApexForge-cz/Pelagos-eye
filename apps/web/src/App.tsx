@@ -58,6 +58,7 @@ import {
   fetchGdacsHazards,
   fetchMaritimeCorridors,
   fetchRealShipVoyages,
+  fetchRoutePlan,
   fetchSubmarineCables,
   type FintrafficAisResponse,
   type FintrafficVessel,
@@ -67,12 +68,15 @@ import {
   type MaritimeCorridorsResponse,
   type RealShipVoyage,
   type RealShipVoyagesResponse,
+  type RoutePlanResponse,
   type SubmarineCable,
   type SubmarineCablesResponse,
 } from './api/maritimeLive'
 import {
   fetchLiveSatellites,
+  fetchSatellitePasses,
   type SatelliteOrbitRecord,
+  type SatellitePassEvent,
   type SatellitesSnapshotResponse,
 } from './api/space'
 import {
@@ -96,6 +100,7 @@ import {
 } from './api/spatial'
 import { loadPlatformStatus, type PlatformStatus } from './api/status'
 import type { CameraTarget, EarthLayerMode } from './components/GlobeWorkspace'
+import type { MeasurePointDraft } from './components/globeInteractiveOverlays'
 import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './components/HudCharts'
 import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
 import { LiveAisVesselInspector } from './components/LiveAisVesselInspector'
@@ -216,6 +221,14 @@ export function App() {
   const [auroraData, setAuroraData] = useState<AuroraSnapshotResponse | null>(null)
   const [eonetData, setEonetData] = useState<EonetSnapshotResponse | null>(null)
   const [buoysData, setBuoysData] = useState<NdbcBuoysSnapshotResponse | null>(null)
+  const [measureMode, setMeasureMode] = useState(false)
+  const [measureOrigin, setMeasureOrigin] = useState<MeasurePointDraft | null>(null)
+  const [routePlan, setRoutePlan] = useState<RoutePlanResponse | null>(null)
+  const [highlightedPass, setHighlightedPass] = useState<{
+    observer: { latitude: number; longitude: number }
+    pass: SatellitePassEvent
+  } | null>(null)
+  const [timeOffsetMinutes, setTimeOffsetMinutes] = useState(0)
   const [multiSelection, setMultiSelection] = useState<MultiDomainSelection | null>(null)
 
   // Phase 4/5/6/8/B3 real backend analytical states
@@ -352,6 +365,7 @@ export function App() {
     setSelectedLiveAisMmsi(null)
     setMarine(null)
     setPointWeather(null)
+    setHighlightedPass(null)
   }, [])
 
   const selectMapItem = useCallback(
@@ -646,6 +660,91 @@ export function App() {
       'emerald',
     )
   }, [auroraData, focusCoordinate, notify])
+
+  const handleMeasurePoint = useCallback(
+    async (point: MeasurePointDraft) => {
+      if (!measureOrigin) {
+        setMeasureOrigin(point)
+        setRoutePlan(null)
+        notify(`起点已选：${point.label} · 请点击地球上任意港口或海域作为终点`, 'teal')
+        return
+      }
+      setMeasureMode(false)
+      notify(`正在计算 ${measureOrigin.label} ↔ ${point.label} 大圆航程与沿线海况风险…`, 'teal')
+      try {
+        const plan = await fetchRoutePlan({
+          fromLat: measureOrigin.latitude,
+          fromLon: measureOrigin.longitude,
+          toLat: point.latitude,
+          toLon: point.longitude,
+          fromLabel: measureOrigin.label,
+          toLabel: point.label,
+        })
+        setRoutePlan(plan)
+        setSelected(null)
+        setSelectedLiveAisMmsi(null)
+        setHighlightedPass(null)
+        setMultiSelection({ kind: 'route', plan })
+        const mid = plan.waypoints[Math.floor(plan.waypoints.length / 2)]
+        if (mid)
+          focusCoordinate(
+            mid.longitude,
+            mid.latitude,
+            `${plan.from_label}→${plan.to_label}`,
+            2.75,
+            false,
+          )
+        notify(
+          `航线规划完成：${plan.distance_nm.toLocaleString()} 海里（18 节约 ${plan.eta_estimates[1]?.days.toFixed(1) ?? '—'} 天）`,
+          'emerald',
+        )
+      } catch {
+        notify('航线规划请求失败，请检查后端服务状态', 'coral')
+      }
+    },
+    [focusCoordinate, measureOrigin, notify],
+  )
+
+  const handleStartMeasureFrom = useCallback(
+    (lat: number, lon: number, label: string) => {
+      setSpatialMode('3d')
+      setMeasureOrigin({ latitude: lat, longitude: lon, label })
+      setRoutePlan(null)
+      setMeasureMode(true)
+      notify(`已将 ${label} 设为测距起点，请在三维地球点击任意终点港口或海域`, 'teal')
+    },
+    [notify],
+  )
+
+  const handlePredictPasses = useCallback(
+    async (lat: number, lon: number, label: string) => {
+      notify(`正在基于 CelesTrak 星历推演 ${label} 未来 24h 空间站/卫星过境…`, 'teal')
+      try {
+        const snapshot = await fetchSatellitePasses({ latitude: lat, longitude: lon, hours: 24 })
+        const stationIdx = snapshot.passes.findIndex((p) => p.category === 'station')
+        const activeIdx = stationIdx >= 0 ? stationIdx : 0
+        const activePass = snapshot.passes[activeIdx] ?? null
+        setSelected(null)
+        setSelectedLiveAisMmsi(null)
+        setSpatialMode('3d')
+        setSatellitesVisible(true)
+        setMultiSelection({ kind: 'passes', label, snapshot, activePassIndex: activeIdx })
+        setHighlightedPass(
+          activePass ? { observer: { latitude: lat, longitude: lon }, pass: activePass } : null,
+        )
+        focusCoordinate(lon, lat, `${label} 卫星过境`, 3.08, false)
+        notify(
+          snapshot.total_passes > 0
+            ? `已预测 ${label} 未来 24h 共 ${snapshot.total_passes} 次重点过境（已高亮首条过境弧）`
+            : `${label} 未来 24h 暂无仰角 ≥ 10° 重点卫星过境`,
+          'emerald',
+        )
+      } catch {
+        notify('卫星过境预测暂不可用（CelesTrak 星历未就绪）', 'coral')
+      }
+    },
+    [focusCoordinate, notify],
+  )
 
   const selectSpatialMode = useCallback(
     (mode: SpatialMode) => {
@@ -1785,6 +1884,25 @@ export function App() {
                   )
                 }}
                 onBuoySelection={selectNdbcBuoy}
+                measureMode={measureMode}
+                onToggleMeasureMode={() => {
+                  const next = !measureMode
+                  setMeasureMode(next)
+                  if (next) {
+                    setMeasureOrigin(null)
+                    setRoutePlan(null)
+                    setTourActive(false)
+                    notify('已开启三维两点航线测距模式：请依次点击起点与终点', 'teal')
+                  } else {
+                    notify('已退出航线测距模式')
+                  }
+                }}
+                measureOrigin={measureOrigin}
+                routePlan={routePlan}
+                onMeasurePoint={(pt) => void handleMeasurePoint(pt)}
+                highlightedPass={highlightedPass}
+                timeOffsetMinutes={timeOffsetMinutes}
+                onTimeOffsetChange={setTimeOffsetMinutes}
                 tourActive={tourActive}
                 onToggleTour={() => {
                   setTourActive((prev) => {
@@ -2384,6 +2502,32 @@ export function App() {
                     onFocusCoordinate={(lon, lat, label, dist) =>
                       focusCoordinate(lon, lat, label, dist ?? 2.2)
                     }
+                    onSelectPassIndex={(index, pass) => {
+                      if (multiSelection.kind === 'passes') {
+                        setMultiSelection({ ...multiSelection, activePassIndex: index })
+                        setHighlightedPass({
+                          observer: {
+                            latitude: multiSelection.snapshot.observer_latitude,
+                            longitude: multiSelection.snapshot.observer_longitude,
+                          },
+                          pass,
+                        })
+                      }
+                    }}
+                    onRestartMeasure={() => {
+                      setMeasureOrigin(null)
+                      setRoutePlan(null)
+                      setMeasureMode(true)
+                      setMultiSelection(null)
+                      notify('请重新点击地球上任意两个港口或海域规划航线', 'teal')
+                    }}
+                    onClearRoute={() => {
+                      setMeasureOrigin(null)
+                      setRoutePlan(null)
+                      setMeasureMode(false)
+                      clearSelection()
+                      notify('已清除三维规划航线')
+                    }}
                     onClose={() => {
                       clearSelection()
                       notify('已返回运行态势与实时船舶总览')
@@ -2399,6 +2543,8 @@ export function App() {
                     onFocusCoordinate={(lon, lat, label, dist) =>
                       focusCoordinate(lon, lat, label, dist ?? 2.15, false)
                     }
+                    onPredictPasses={(lat, lon, label) => void handlePredictPasses(lat, lon, label)}
+                    onStartMeasureFrom={handleStartMeasureFrom}
                   />
                 ) : (
                   <div className="right-scroll-stack">
@@ -2658,6 +2804,8 @@ function SelectionInspector({
   pointWeatherLoading,
   weatherMeta,
   onFocusCoordinate,
+  onPredictPasses,
+  onStartMeasureFrom,
 }: {
   selected: MapSelection
   marine: LayerLoadState<MarineForecastRecord> | null
@@ -2665,6 +2813,8 @@ function SelectionInspector({
   pointWeatherLoading: boolean
   weatherMeta: WeatherFieldData | null
   onFocusCoordinate: (lon: number, lat: number, label: string, dist?: number) => void
+  onPredictPasses: (lat: number, lon: number, label: string) => void
+  onStartMeasureFrom: (lat: number, lon: number, label: string) => void
 }) {
   if (selected.kind === 'port') {
     const { record } = selected
@@ -2710,6 +2860,32 @@ function SelectionInspector({
               }
             >
               拉近定位港口
+            </button>
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() =>
+                onPredictPasses(
+                  record.latitude!,
+                  record.longitude!,
+                  `${record.name} (${record.un_locode ?? record.country_code})`,
+                )
+              }
+            >
+              预测 24h 天宫/卫星过境
+            </button>
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() =>
+                onStartMeasureFrom(
+                  record.latitude!,
+                  record.longitude!,
+                  `${record.name} (${record.un_locode ?? record.country_code})`,
+                )
+              }
+            >
+              设为测距起点
             </button>
           </div>
         )}

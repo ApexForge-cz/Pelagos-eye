@@ -96,6 +96,37 @@ class SatellitesSnapshot:
     satellites: tuple[SatelliteOrbitRecord, ...]
 
 
+@dataclass(frozen=True)
+class SatellitePassEvent:
+    norad_id: int
+    object_name: str
+    display_name: str
+    category: Literal["station", "ocean", "weather"]
+    rise_at: datetime
+    max_elevation_at: datetime
+    set_at: datetime
+    duration_seconds: int
+    max_elevation_deg: float
+    min_slant_range_km: float
+    arc_points: tuple[OrbitPoint, ...]
+
+
+@dataclass(frozen=True)
+class SatellitePassesSnapshot:
+    generated_at: datetime
+    retrieved_at: datetime
+    observer_latitude: float
+    observer_longitude: float
+    horizon_hours: int
+    min_elevation_deg: float
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    attribution_text: str
+    warning: str
+    total_passes: int
+    passes: tuple[SatellitePassEvent, ...]
+
+
 RawListFetcher = Callable[[str], list[dict[str, Any]]]
 
 
@@ -398,6 +429,179 @@ class CelesTrakSatelliteService:
             source_urls=(CELESTRAK_STATIONS_URL, CELESTRAK_WEATHER_URL),
             total_satellites=len(records),
             satellites=tuple(records),
+        )
+
+    def predict_passes(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        hours: int = 24,
+        min_elevation_deg: float = 10.0,
+    ) -> SatellitePassesSnapshot:
+        """Predict upcoming satellite overhead passes for a ground observer using GP ephemeris."""
+        now = self._now()
+        with self._lock:
+            cached = self._raw_cache
+
+        if cached is not None and (now - cached[0]) <= GP_LIVE_TTL:
+            retrieved_at, entries = cached
+            source_state: Literal["LIVE", "CACHED"] = "CACHED"
+        else:
+            try:
+                entries = self._fetch_raw_gp_entries()
+                retrieved_at = now
+                source_state = "LIVE"
+                with self._lock:
+                    self._raw_cache = (now, entries)
+            except Exception as exc:
+                if cached is not None and (now - cached[0]) <= GP_STALE_TTL:
+                    retrieved_at, entries = cached
+                    source_state = "CACHED"
+                else:
+                    raise SourceDataUnavailableError(
+                        "CelesTrak NORAD GP ephemeris is unavailable for pass prediction."
+                    ) from exc
+
+        obs_lat_r = math.radians(latitude)
+        obs_lon_r = math.radians(longitude)
+        cos_lat = math.cos(obs_lat_r)
+        sin_lat = math.sin(obs_lat_r)
+        cos_lon = math.cos(obs_lon_r)
+        sin_lon = math.sin(obs_lon_r)
+        up_x = cos_lat * cos_lon
+        up_y = cos_lat * sin_lon
+        up_z = sin_lat
+        obs_x = EARTH_MEAN_RADIUS_KM * up_x
+        obs_y = EARTH_MEAN_RADIUS_KM * up_y
+        obs_z = EARTH_MEAN_RADIUS_KM * up_z
+
+        step_sec = 60
+        total_steps = max(60, min(hours, 48) * 60)
+        seen_norad: set[int] = set()
+        found_passes: list[SatellitePassEvent] = []
+
+        # Prioritize stations + Sentinel-3 + top polar weather satellites (up to 10 satellites)
+        matched_entries: list[
+            tuple[int, str, str, Literal["station", "ocean", "weather"], dict[str, Any]]
+        ] = []
+        for entry in entries:
+            name = str(entry.get("OBJECT_NAME", "")).strip()
+            matched = _match_satellite(name)
+            if matched is None:
+                continue
+            try:
+                norad_id = int(entry["NORAD_CAT_ID"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if norad_id <= 0 or norad_id in seen_norad:
+                continue
+            seen_norad.add(norad_id)
+            matched_entries.append((norad_id, name, matched[0], matched[1], entry))
+
+        cat_order = {"station": 0, "ocean": 1, "weather": 2}
+        matched_entries.sort(key=lambda item: (cat_order.get(item[3], 3), item[0]))
+
+        for norad_id, obj_name, display_name, category, entry in matched_entries[:10]:
+            try:
+                mean_motion = float(entry["MEAN_MOTION"])
+                ecc = float(entry["ECCENTRICITY"])
+                incl = float(entry["INCLINATION"])
+                raan = float(entry["RA_OF_ASC_NODE"])
+                argp = float(entry["ARG_OF_PERICENTER"])
+                mean_anom = float(entry["MEAN_ANOMALY"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            epoch_dt = _parse_epoch(entry.get("EPOCH"))
+            if epoch_dt is None or mean_motion <= 1.0 or not (0.0 <= ecc < 0.25):
+                continue
+
+            in_pass = False
+            rise_dt = now
+            max_el = -90.0
+            max_el_dt = now
+            min_range = 99999.0
+            arc_buf: list[OrbitPoint] = []
+            passes_for_sat = 0
+
+            for step in range(total_steps + 1):
+                sample_dt = now + timedelta(seconds=step * step_sec)
+                sat_lat, sat_lon, sat_alt, _vel = _propagate_gp_point(
+                    epoch_dt=epoch_dt,
+                    target_dt=sample_dt,
+                    mean_motion_rev_day=mean_motion,
+                    ecc=ecc,
+                    incl_deg=incl,
+                    raan_deg=raan,
+                    argp_deg=argp,
+                    mean_anom_deg=mean_anom,
+                )
+                r_sat = EARTH_MEAN_RADIUS_KM + sat_alt
+                slat_r = math.radians(sat_lat)
+                slon_r = math.radians(sat_lon)
+                sx = r_sat * math.cos(slat_r) * math.cos(slon_r)
+                sy = r_sat * math.cos(slat_r) * math.sin(slon_r)
+                sz = r_sat * math.sin(slat_r)
+                dx = sx - obs_x
+                dy = sy - obs_y
+                dz = sz - obs_z
+                rng = math.sqrt(dx * dx + dy * dy + dz * dz)
+                sin_el = (dx * up_x + dy * up_y + dz * up_z) / max(1e-6, rng)
+                elev = math.degrees(math.asin(max(-1.0, min(1.0, sin_el))))
+
+                if elev >= min_elevation_deg:
+                    if not in_pass:
+                        in_pass = True
+                        rise_dt = sample_dt
+                        max_el = elev
+                        max_el_dt = sample_dt
+                        min_range = rng
+                        arc_buf = []
+                    if elev > max_el:
+                        max_el = elev
+                        max_el_dt = sample_dt
+                        min_range = rng
+                    arc_buf.append(
+                        OrbitPoint(round(sat_lat, 3), round(sat_lon, 3), round(sat_alt, 1))
+                    )
+                elif in_pass:
+                    in_pass = False
+                    set_dt = sample_dt
+                    duration = max(step_sec, int((set_dt - rise_dt).total_seconds()))
+                    found_passes.append(
+                        SatellitePassEvent(
+                            norad_id=norad_id,
+                            object_name=obj_name,
+                            display_name=display_name,
+                            category=category,
+                            rise_at=rise_dt,
+                            max_elevation_at=max_el_dt,
+                            set_at=set_dt,
+                            duration_seconds=duration,
+                            max_elevation_deg=round(max_el, 1),
+                            min_slant_range_km=round(min_range, 1),
+                            arc_points=tuple(arc_buf[:24]),
+                        )
+                    )
+                    passes_for_sat += 1
+                    if passes_for_sat >= 3:
+                        break
+
+        found_passes.sort(key=lambda p: (p.rise_at, -p.max_elevation_deg))
+        trimmed = found_passes[:16]
+        return SatellitePassesSnapshot(
+            generated_at=now,
+            retrieved_at=retrieved_at,
+            observer_latitude=round(latitude, 4),
+            observer_longitude=round(longitude, 4),
+            horizon_hours=hours,
+            min_elevation_deg=min_elevation_deg,
+            content_label="MODEL DATA",
+            source_state=source_state,
+            attribution_text=CELESTRAK_ATTRIBUTION,
+            warning=CELESTRAK_WARNING,
+            total_passes=len(trimmed),
+            passes=tuple(trimmed),
         )
 
 

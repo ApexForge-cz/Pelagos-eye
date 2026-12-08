@@ -25,6 +25,7 @@ export interface AnimatedSatelliteOrbiter {
   surfacePts: Vector3[]
   startIndex: number
   phaseOffset: number
+  periodMinutes: number
   speedPerSec: number
 }
 
@@ -215,6 +216,7 @@ export function buildSatellitesGroup(
         surfacePts,
         startIndex,
         phaseOffset: startIndex / (orbitPts.length - 1),
+        periodMinutes: Math.max(85, sat.period_minutes),
         // Calm visible orbital progression (real period ~92-101 min gently accelerated for 3D legibility)
         speedPerSec: 1 / Math.max(42, sat.period_minutes * 0.65),
       })
@@ -224,11 +226,19 @@ export function buildSatellitesGroup(
   return { group, orbiters }
 }
 
-export function stepAnimatedSatellites(orbiters: AnimatedSatelliteOrbiter[], elapsedSec: number) {
+export function stepAnimatedSatellites(
+  orbiters: AnimatedSatelliteOrbiter[],
+  elapsedSec: number,
+  timeOffsetMinutes = 0,
+) {
   for (const item of orbiters) {
     const n = item.orbitPts.length
     if (n < 2) continue
-    const frac = (item.phaseOffset + elapsedSec * item.speedPerSec) % 1
+    const rawFrac =
+      timeOffsetMinutes !== 0
+        ? item.phaseOffset + timeOffsetMinutes / item.periodMinutes
+        : item.phaseOffset + elapsedSec * item.speedPerSec
+    const frac = ((rawFrac % 1) + 1) % 1
     const idxFloat = frac * (n - 1)
     const i0 = Math.floor(idxFloat)
     const i1 = Math.min(n - 1, i0 + 1)

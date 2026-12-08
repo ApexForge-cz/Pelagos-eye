@@ -3,6 +3,7 @@ import {
   Activity,
   Anchor,
   Cable,
+  Clock3,
   CloudLightning,
   Compass,
   Eye,
@@ -14,11 +15,13 @@ import {
   Mountain,
   Navigation,
   Orbit,
+  Pause,
   Plane,
   Play,
   Radio,
   RotateCcw,
   Route,
+  Ruler,
   Satellite,
   Ship,
   Sparkles,
@@ -69,9 +72,10 @@ import type {
   GdacsHazardEvent,
   MaritimeCorridor,
   RealShipVoyage,
+  RoutePlanResponse,
   SubmarineCable,
 } from '../api/maritimeLive'
-import type { SatelliteOrbitRecord } from '../api/space'
+import type { SatelliteOrbitRecord, SatellitePassEvent } from '../api/space'
 import type {
   EarthquakeRecord,
   GlobalWeatherGridData,
@@ -100,6 +104,11 @@ import {
   type CorridorPulse,
   type CycloneVortex,
 } from './globeMaritimeOverlays'
+import {
+  buildRoutePlanGroup,
+  buildSatellitePassArcGroup,
+  type MeasurePointDraft,
+} from './globeInteractiveOverlays'
 import {
   buildSatellitesGroup,
   stepAnimatedSatellites,
@@ -185,6 +194,17 @@ interface GlobeWorkspaceProps {
   buoysVisible?: boolean
   onToggleBuoys?: () => void
   onBuoySelection?: (buoy: NdbcBuoyRecord) => void
+  measureMode?: boolean
+  onToggleMeasureMode?: () => void
+  measureOrigin?: MeasurePointDraft | null
+  routePlan?: RoutePlanResponse | null
+  onMeasurePoint?: (point: MeasurePointDraft) => void
+  highlightedPass?: {
+    observer: { latitude: number; longitude: number }
+    pass: SatellitePassEvent
+  } | null
+  timeOffsetMinutes?: number
+  onTimeOffsetChange?: (minutes: number) => void
   tourActive?: boolean
   onToggleTour?: () => void
   onUserInteract?: () => void
@@ -317,6 +337,14 @@ export function GlobeWorkspace({
   buoysVisible = true,
   onToggleBuoys,
   onBuoySelection,
+  measureMode = false,
+  onToggleMeasureMode,
+  measureOrigin = null,
+  routePlan = null,
+  onMeasurePoint,
+  highlightedPass = null,
+  timeOffsetMinutes = 0,
+  onTimeOffsetChange,
   tourActive = false,
   onToggleTour,
   onUserInteract,
@@ -350,6 +378,11 @@ export function GlobeWorkspace({
   const auroraMatRef = useRef<PointsMaterial | null>(null)
   const eonetGroupRef = useRef<Group | null>(null)
   const buoysGroupRef = useRef<Group | null>(null)
+  const routePlanGroupRef = useRef<Group | null>(null)
+  const routePulseRef = useRef<CorridorPulse | null>(null)
+  const passArcGroupRef = useRef<Group | null>(null)
+  const measureModeRef = useRef(measureMode)
+  const timeOffsetMinutesRef = useRef(timeOffsetMinutes)
   const tracksGroupRef = useRef<Group | null>(null)
   const graticuleRef = useRef<Group | null>(null)
   const boundariesRef = useRef<Group | null>(null)
@@ -372,6 +405,7 @@ export function GlobeWorkspace({
     onVoyageSelection,
     onEonetSelection,
     onBuoySelection,
+    onMeasurePoint,
     onUserInteract,
     onUnavailable,
   })
@@ -426,7 +460,37 @@ export function GlobeWorkspace({
   const [showBoundaries, setShowBoundaries] = useState(true)
   const [showLabels, setShowLabels] = useState(true)
   const [showAtmosphere, setShowAtmosphere] = useState(true)
+  const [timelineOpen, setTimelineOpen] = useState(false)
+  const [timelinePlaying, setTimelinePlaying] = useState(false)
   const [projectedLabels, setProjectedLabels] = useState<ProjectedLabel[]>([])
+
+  useEffect(() => {
+    measureModeRef.current = measureMode
+  }, [measureMode])
+
+  useEffect(() => {
+    timeOffsetMinutesRef.current = timeOffsetMinutes
+    const simulated = new Date(Date.now() + timeOffsetMinutes * 60_000)
+    const nextSun = computeUtcSunDirection(simulated)
+    setShaderUniform(earthShaderRef.current, 'uSunWorldDir', nextSun)
+    setShaderUniform(atmosphereShaderRef.current, 'uSunWorldDir', nextSun)
+    if (satelliteOrbitersRef.current.length > 0) {
+      stepAnimatedSatellites(
+        satelliteOrbitersRef.current,
+        performance.now() * 0.001,
+        timeOffsetMinutes,
+      )
+    }
+  }, [timeOffsetMinutes])
+
+  useEffect(() => {
+    if (!timelinePlaying || reducedMotion || !onTimeOffsetChange) return
+    const timer = window.setInterval(() => {
+      const next = timeOffsetMinutesRef.current + 12
+      onTimeOffsetChange(next > 720 ? -720 : next)
+    }, 220)
+    return () => window.clearInterval(timer)
+  }, [timelinePlaying, reducedMotion, onTimeOffsetChange])
 
   useEffect(() => {
     callbacksRef.current = {
@@ -440,6 +504,7 @@ export function GlobeWorkspace({
       onVoyageSelection,
       onEonetSelection,
       onBuoySelection,
+      onMeasurePoint,
       onUserInteract,
       onUnavailable,
     }
@@ -450,6 +515,7 @@ export function GlobeWorkspace({
     onFintrafficVesselSelection,
     onFlightSelection,
     onHazardSelection,
+    onMeasurePoint,
     onSatelliteSelection,
     onSelection,
     onUnavailable,
@@ -668,6 +734,39 @@ export function GlobeWorkspace({
     globe.add(group)
     buoysGroupRef.current = group
   }, [buoys, buoysVisible])
+
+  // Sync interactive two-point great-circle route planner arc
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (routePlanGroupRef.current) {
+      globe.remove(routePlanGroupRef.current)
+      disposeObject(routePlanGroupRef.current)
+      routePlanGroupRef.current = null
+      routePulseRef.current = null
+    }
+    const built = buildRoutePlanGroup(measureOrigin, routePlan)
+    globe.add(built.group)
+    routePlanGroupRef.current = built.group
+    routePulseRef.current = built.pulse
+  }, [measureOrigin, routePlan])
+
+  // Sync highlighted 3D satellite overhead pass arc
+  useEffect(() => {
+    const globe = globeRef.current
+    if (!globe) return
+    if (passArcGroupRef.current) {
+      globe.remove(passArcGroupRef.current)
+      disposeObject(passArcGroupRef.current)
+      passArcGroupRef.current = null
+    }
+    const group = buildSatellitePassArcGroup(
+      highlightedPass?.observer ?? null,
+      highlightedPass?.pass ?? null,
+    )
+    globe.add(group)
+    passArcGroupRef.current = group
+  }, [highlightedPass])
 
   // Sync 5-mode Global Earth Shader + GPU Heatmap + Animated Ocean Current / Wind Streamlines
   useEffect(() => {
@@ -1246,11 +1345,13 @@ export function GlobeWorkspace({
       setPointer(event)
       const hit = raycaster.intersectObject(earth, false)[0]
       const hitObj = intersectSelectable(hit ? hit.distance : null)
-      renderer.domElement.style.cursor = hitObj
-        ? 'pointer'
-        : isMeteoClickActive()
-          ? 'crosshair'
-          : 'grab'
+      renderer.domElement.style.cursor = measureModeRef.current
+        ? 'crosshair'
+        : hitObj
+          ? 'pointer'
+          : isMeteoClickActive()
+            ? 'crosshair'
+            : 'grab'
       if (!hit) {
         setHoverMeteo(null)
         return
@@ -1277,6 +1378,30 @@ export function GlobeWorkspace({
       setPointer(event)
       const hit = raycaster.intersectObject(earth, false)[0]
       const hitObj = intersectSelectable(hit ? hit.distance : null)
+
+      // Interactive two-point great-circle route measurement mode: click any port or ocean point
+      if (measureModeRef.current && callbacksRef.current.onMeasurePoint) {
+        const sel = hitObj?.userData.selection as MapSelection | undefined
+        if (sel?.kind === 'port' && sel.record.latitude !== null && sel.record.longitude !== null) {
+          callbacksRef.current.onMeasurePoint({
+            latitude: sel.record.latitude,
+            longitude: sel.record.longitude,
+            label: `${sel.record.name} (${sel.record.un_locode ?? sel.record.country_code})`,
+          })
+          return
+        }
+        if (hit) {
+          const { longitude, latitude } = vectorToLonLat(
+            globe.worldToLocal(hit.point.clone()).normalize(),
+          )
+          callbacksRef.current.onMeasurePoint({
+            latitude,
+            longitude,
+            label: `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`,
+          })
+        }
+        return
+      }
       const eonet = hitObj?.userData.eonet as EonetEventRecord | undefined
       if (eonet) {
         callbacksRef.current.onEonetSelection?.(eonet)
@@ -1415,11 +1540,22 @@ export function GlobeWorkspace({
           const i1 = Math.min(vPulse.pts.length - 1, i0 + 1)
           vPulse.dot.position.lerpVectors(vPulse.pts[i0]!, vPulse.pts[i1]!, t - i0)
         }
+        if (routePulseRef.current && routePulseRef.current.pts.length >= 2) {
+          const rp = routePulseRef.current
+          const t = ((elapsedSec * rp.speed + rp.phase) % 1) * (rp.pts.length - 1)
+          const i0 = Math.floor(t)
+          const i1 = Math.min(rp.pts.length - 1, i0 + 1)
+          rp.dot.position.lerpVectors(rp.pts[i0]!, rp.pts[i1]!, t - i0)
+        }
         for (const vortex of cycloneVorticesRef.current) {
           vortex.spinner.rotateOnWorldAxis(vortex.axis, vortex.speed * dt)
         }
         if (satelliteOrbitersRef.current.length > 0) {
-          stepAnimatedSatellites(satelliteOrbitersRef.current, elapsedSec)
+          stepAnimatedSatellites(
+            satelliteOrbitersRef.current,
+            elapsedSec,
+            timeOffsetMinutesRef.current,
+          )
         }
         if (auroraMatRef.current) {
           auroraMatRef.current.opacity = 0.48 + 0.16 * Math.sin(elapsedSec * 1.15)
@@ -1427,7 +1563,9 @@ export function GlobeWorkspace({
       }
 
       if (frameCount % 180 === 0 && earthShaderRef.current) {
-        const nextSun = computeUtcSunDirection(new Date())
+        const nextSun = computeUtcSunDirection(
+          new Date(Date.now() + timeOffsetMinutesRef.current * 60_000),
+        )
         const sunUniform = earthShaderRef.current.uniforms.uSunWorldDir
         if (sunUniform) sunUniform.value = nextSun
         const atmoSun = atmosphereShaderRef.current?.uniforms.uSunWorldDir
@@ -1491,6 +1629,9 @@ export function GlobeWorkspace({
       auroraMatRef.current = null
       eonetGroupRef.current = null
       buoysGroupRef.current = null
+      routePlanGroupRef.current = null
+      routePulseRef.current = null
+      passArcGroupRef.current = null
       dataTextureRef.current?.dispose()
       dataTextureRef.current = null
       earthShader.dispose()
@@ -1735,7 +1876,7 @@ export function GlobeWorkspace({
         )}
       </div>
 
-      {/* Right floating pill controls (earth visuals, auto-tour & HUD mode) */}
+      {/* Right floating pill controls (earth visuals, auto-tour, measure, timeline & HUD mode) */}
       <div className="globe-pill-column is-right" role="toolbar" aria-label="三维视图控制">
         {onToggleTour && (
           <GlobePillButton
@@ -1745,6 +1886,33 @@ export function GlobeWorkspace({
             active={tourActive}
             disabled={reducedMotion}
             onClick={onToggleTour}
+          />
+        )}
+        {onToggleMeasureMode && (
+          <GlobePillButton
+            icon={<Ruler size={13} />}
+            label="测距"
+            tone="cobalt"
+            active={measureMode}
+            onClick={onToggleMeasureMode}
+          />
+        )}
+        {onTimeOffsetChange && (
+          <GlobePillButton
+            icon={<Clock3 size={13} />}
+            label="时间轴"
+            tone="teal"
+            active={timelineOpen || timeOffsetMinutes !== 0}
+            onClick={() => {
+              const next = !timelineOpen
+              setTimelineOpen(next)
+              if (next) {
+                setShowDayNight(true)
+                onFeedback?.('已展开时空推演时间轴（可拖动联动昼夜晨昏线与在轨卫星位置）', 'teal')
+              } else {
+                setTimelinePlaying(false)
+              }
+            }}
           />
         )}
         <GlobePillButton icon={<RotateCcw size={13} />} label="还原" onClick={resetView} />
@@ -1854,6 +2022,61 @@ export function GlobeWorkspace({
               <span key={tick}>{tick}</span>
             ))}
           </div>
+        </div>
+      )}
+
+      {measureMode && (
+        <div className="globe-measure-banner" role="status">
+          <Ruler size={13} aria-hidden="true" />
+          <span>
+            {measureOrigin
+              ? `起点已定：${measureOrigin.label} · 请点击地球上任意港口或海域作为终点`
+              : '测距规划模式：请点击地球上任意港口或海域作为起点'}
+          </span>
+        </div>
+      )}
+
+      {timelineOpen && onTimeOffsetChange && (
+        <div className="globe-timeline-bar" role="region" aria-label="时空推演时间轴">
+          <button
+            type="button"
+            className="timeline-btn"
+            aria-label={timelinePlaying ? '暂停推演' : '播放推演'}
+            disabled={reducedMotion}
+            onClick={() => setTimelinePlaying((v) => !v)}
+          >
+            {timelinePlaying ? <Pause size={13} /> : <Play size={13} />}
+          </button>
+          <span className="timeline-offset-tag">
+            {timeOffsetMinutes === 0
+              ? '此刻 LIVE'
+              : `${timeOffsetMinutes > 0 ? '+' : ''}${(timeOffsetMinutes / 60).toFixed(1)}h`}
+          </span>
+          <input
+            type="range"
+            className="timeline-slider"
+            min={-720}
+            max={720}
+            step={15}
+            value={timeOffsetMinutes}
+            aria-label="时空偏移分钟"
+            onChange={(e) => {
+              setTimelinePlaying(false)
+              setShowDayNight(true)
+              onTimeOffsetChange(Number(e.target.value))
+            }}
+          />
+          <span className="timeline-clock-readout">{formatSimulatedTime(timeOffsetMinutes)}</span>
+          <button
+            type="button"
+            className="timeline-reset-btn"
+            onClick={() => {
+              setTimelinePlaying(false)
+              onTimeOffsetChange(0)
+            }}
+          >
+            回到此刻
+          </button>
         </div>
       )}
 
@@ -2753,4 +2976,12 @@ function degreesToRadians(value: number) {
 
 function radiansToDegrees(value: number) {
   return (value * 180) / Math.PI
+}
+
+function formatSimulatedTime(offsetMinutes: number): string {
+  const sim = new Date(Date.now() + offsetMinutes * 60_000)
+  const utc = `${String(sim.getUTCHours()).padStart(2, '0')}:${String(sim.getUTCMinutes()).padStart(2, '0')} UTC`
+  const bjtDate = new Date(sim.getTime() + 8 * 3600_000)
+  const bjt = `${String(bjtDate.getUTCHours()).padStart(2, '0')}:${String(bjtDate.getUTCMinutes()).padStart(2, '0')} 北京`
+  return `${bjt} · ${utc}`
 }

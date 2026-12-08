@@ -248,3 +248,80 @@ export async function fetchSubmarineCables(
   }
   return (await response.json()) as SubmarineCablesResponse
 }
+
+export interface RouteWaypoint {
+  latitude: number
+  longitude: number
+  cumulative_nm: number
+}
+
+export interface SpeedEtaEstimate {
+  label: string
+  speed_kn: number
+  hours: number
+  days: number
+}
+
+export interface RouteHazardHit {
+  source: string
+  title: string
+  distance_km: number
+  latitude: number
+  longitude: number
+}
+
+export interface RoutePlanResponse {
+  generated_at: string
+  content_label: 'DERIVED'
+  weather_source_state: 'LIVE' | 'CACHED' | 'OFFLINE'
+  from_label: string
+  to_label: string
+  from_latitude: number
+  from_longitude: number
+  to_latitude: number
+  to_longitude: number
+  distance_nm: number
+  distance_km: number
+  initial_bearing_deg: number
+  requested_speed_kn: number
+  eta_estimates: SpeedEtaEstimate[]
+  max_wind_kn: number | null
+  max_wave_m: number | null
+  max_current_kmh: number | null
+  min_temp_c: number | null
+  max_temp_c: number | null
+  nearby_cable_names: string[]
+  nearby_hazards: RouteHazardHit[]
+  waypoints: RouteWaypoint[]
+  attribution_text: string
+  warning: string
+}
+
+export async function fetchRoutePlan(options: {
+  fromLat: number
+  fromLon: number
+  toLat: number
+  toLon: number
+  fromLabel?: string
+  toLabel?: string
+  speedKn?: number
+  signal?: AbortSignal
+}): Promise<RoutePlanResponse> {
+  const params = new URLSearchParams({
+    from_lat: options.fromLat.toFixed(4),
+    from_lon: options.fromLon.toFixed(4),
+    to_lat: options.toLat.toFixed(4),
+    to_lon: options.toLon.toFixed(4),
+    speed_kn: String(options.speedKn ?? 18),
+  })
+  if (options.fromLabel) params.set('from_label', options.fromLabel)
+  if (options.toLabel) params.set('to_label', options.toLabel)
+  const response = await fetch(`/ocean/route-plan?${params.toString()}`, {
+    signal: options.signal,
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(`三维航线规划接口请求失败 (${response.status})`)
+  }
+  return (await response.json()) as RoutePlanResponse
+}

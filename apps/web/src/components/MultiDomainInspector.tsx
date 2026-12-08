@@ -5,9 +5,14 @@ import type {
   GdacsHazardEvent,
   MaritimeCorridor,
   RealShipVoyage,
+  RoutePlanResponse,
   SubmarineCable,
 } from '../api/maritimeLive'
-import type { SatelliteOrbitRecord } from '../api/space'
+import type {
+  SatelliteOrbitRecord,
+  SatellitePassEvent,
+  SatellitePassesSnapshotResponse,
+} from '../api/space'
 import type { GlobalWeatherGridData } from '../api/spatial'
 import {
   getAircraftProfile,
@@ -58,16 +63,29 @@ export type MultiDomainSelection =
       globalGrid?: GlobalWeatherGridData | null
     }
   | { kind: 'aurora'; aurora: AuroraSnapshotResponse }
+  | { kind: 'route'; plan: RoutePlanResponse }
+  | {
+      kind: 'passes'
+      label: string
+      snapshot: SatellitePassesSnapshotResponse
+      activePassIndex: number
+    }
 
 interface MultiDomainInspectorProps {
   selection: MultiDomainSelection
   onFocusCoordinate: (lon: number, lat: number, label: string, dist?: number) => void
+  onSelectPassIndex?: (index: number, pass: SatellitePassEvent) => void
+  onClearRoute?: () => void
+  onRestartMeasure?: () => void
   onClose?: () => void
 }
 
 export function MultiDomainInspector({
   selection,
   onFocusCoordinate,
+  onSelectPassIndex,
+  onClearRoute,
+  onRestartMeasure,
   onClose,
 }: MultiDomainInspectorProps) {
   if (selection.kind === 'flight') {
@@ -913,6 +931,216 @@ export function MultiDomainInspector({
     )
   }
 
+  if (selection.kind === 'route') {
+    const { plan } = selection
+    const mid = plan.waypoints[Math.floor(plan.waypoints.length / 2)]
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">DERIVED · 三维大圆航线规划与风险筛查</span>
+            <h3>
+              {plan.from_label} ↔ {plan.to_label}
+            </h3>
+          </div>
+          <span className="content-pill">DERIVED</span>
+        </div>
+
+        <div className="flight-route-banner">
+          <div className="flight-airport">
+            <strong>起点</strong>
+            <span>{plan.from_label}</span>
+          </div>
+          <span className="flight-arrow" aria-hidden="true">
+            {plan.distance_nm.toLocaleString()} NM
+          </span>
+          <div className="flight-airport is-right">
+            <strong>终点</strong>
+            <span>{plan.to_label}</span>
+          </div>
+        </div>
+
+        <div className="detail-brief-box is-teal">
+          <span className="detail-brief-tag">
+            大圆总里程 {plan.distance_nm.toLocaleString()} 海里 ({plan.distance_km.toLocaleString()}{' '}
+            公里) · 初始航向 {plan.initial_bearing_deg.toFixed(0)}°
+          </span>
+          <p>
+            以下航时与沿线风险基于球面大圆参考轨迹计算，叠加 Open-Meteo 实时网格（
+            {plan.weather_source_state}）、TeleGeography 光缆与 NASA EONET 异动筛查。
+          </p>
+        </div>
+
+        <div className="eta-grid" aria-label="多航速预计航时">
+          {plan.eta_estimates.map((est) => (
+            <div key={est.label} className="eta-cell">
+              <span>{est.label}</span>
+              <strong>{est.days.toFixed(1)} 天</strong>
+              <small>{est.hours.toFixed(0)} 小时</small>
+            </div>
+          ))}
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>沿线极值气象海况 (MODEL DATA · {plan.weather_source_state})</dt>
+            <dd>
+              最大风速 {plan.max_wind_kn !== null ? `${plan.max_wind_kn.toFixed(1)} 节` : '—'} ·
+              最大浪高 {plan.max_wave_m !== null ? `${plan.max_wave_m.toFixed(2)} 米` : '—'} ·
+              最大洋流{' '}
+              {plan.max_current_kmh !== null ? `${plan.max_current_kmh.toFixed(1)} km/h` : '—'}
+              {plan.min_temp_c !== null && plan.max_temp_c !== null
+                ? ` · 气温 ${plan.min_temp_c.toFixed(0)}°C ~ ${plan.max_temp_c.toFixed(0)}°C`
+                : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>沿线交汇 / 邻近海底光缆 ({plan.nearby_cable_names.length} 条)</dt>
+            <dd>
+              {plan.nearby_cable_names.length > 0
+                ? plan.nearby_cable_names.join(' · ')
+                : '260 km 走廊内未检测到主干海缆'}
+            </dd>
+          </div>
+          <div>
+            <dt>沿线活跃自然异动 ({plan.nearby_hazards.length} 起)</dt>
+            <dd>
+              {plan.nearby_hazards.length > 0
+                ? plan.nearby_hazards.map((h) => `${h.title} (${h.distance_km} km)`).join('；')
+                : '550 km 走廊内暂无 NASA EONET 活跃冰山/火山/风暴告警'}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="detail-actions">
+          {mid && (
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() =>
+                onFocusCoordinate(
+                  mid.longitude,
+                  mid.latitude,
+                  `${plan.from_label}→${plan.to_label}`,
+                  2.75,
+                )
+              }
+            >
+              居中查看整条航线
+            </button>
+          )}
+          {onRestartMeasure && (
+            <button type="button" className="mini-action-btn" onClick={onRestartMeasure}>
+              重新选点测距
+            </button>
+          )}
+          {onClearRoute && (
+            <button type="button" className="mini-action-btn" onClick={onClearRoute}>
+              清除航线
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>安全提示：</strong>
+          球面大圆仅作宏观测距与海况筛查参考，未绕避陆地/暗礁，不可用于实际船舶航海计划。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'passes') {
+    const { label, snapshot, activePassIndex } = selection
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">
+              MODEL DATA · 未来 {snapshot.horizon_hours}h 卫星过境预测
+            </span>
+            <h3>{label} 上空过境时刻表</h3>
+          </div>
+          <span className="content-pill is-model">MODEL DATA</span>
+        </div>
+
+        <div className="detail-brief-box is-amber">
+          <span className="detail-brief-tag">
+            观测点 {snapshot.observer_latitude.toFixed(2)}°,{' '}
+            {snapshot.observer_longitude.toFixed(2)}° · 仰角 ≥ {snapshot.min_elevation_deg}°
+          </span>
+          <p>
+            基于 CelesTrak NORAD GP 星历实时推演未来 24
+            小时飞越该点上空的载人空间站与海洋气象卫星；点击下方任一过境窗口即可在三维球面高亮过境轨道弧。
+          </p>
+        </div>
+
+        {snapshot.passes.length === 0 ? (
+          <p className="detail-warning">
+            未来 {snapshot.horizon_hours} 小时内该坐标上空无仰角 ≥ {snapshot.min_elevation_deg}°
+            的重点卫星过境。
+          </p>
+        ) : (
+          <div className="pass-list" role="list" aria-label="卫星过境时刻列表">
+            {snapshot.passes.map((pass, idx) => {
+              const riseUtc = new Date(pass.rise_at)
+              const bjt = formatBeijingShort(riseUtc)
+              const utc = formatUtcShort(riseUtc)
+              const active = idx === activePassIndex
+              return (
+                <button
+                  key={`${pass.norad_id}-${pass.rise_at}`}
+                  type="button"
+                  className={`pass-row ${active ? 'is-active' : ''}`}
+                  onClick={() => onSelectPassIndex?.(idx, pass)}
+                >
+                  <div className="pass-row-head">
+                    <strong>
+                      {pass.category === 'station' ? '★ ' : ''}
+                      {pass.display_name}
+                    </strong>
+                    <span className="pass-el-pill">仰角 {pass.max_elevation_deg.toFixed(0)}°</span>
+                  </div>
+                  <div className="pass-row-meta">
+                    <span>北京 {bjt}</span>
+                    <span>UTC {utc}</span>
+                    <span>历时 {Math.max(1, Math.round(pass.duration_seconds / 60))} 分钟</span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() =>
+              onFocusCoordinate(
+                snapshot.observer_longitude,
+                snapshot.observer_latitude,
+                label,
+                3.05,
+              )
+            }
+          >
+            全景查看过境弧
+          </button>
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭预测
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方星历来源：</strong>
+          {snapshot.attribution_text}（{snapshot.source_state}）。开普勒 + J2 推演，仅供态势参考。
+        </p>
+      </div>
+    )
+  }
+
   // Maritime corridor inspector
   const { corridor } = selection
   const corridorProfile = getCorridorProfile(corridor.corridor_id)
@@ -979,4 +1207,19 @@ export function MultiDomainInspector({
       </p>
     </div>
   )
+}
+
+function formatBeijingShort(date: Date): string {
+  const bjt = new Date(date.getTime() + 8 * 3600_000)
+  const mm = String(bjt.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(bjt.getUTCDate()).padStart(2, '0')
+  const hh = String(bjt.getUTCHours()).padStart(2, '0')
+  const min = String(bjt.getUTCMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${min}`
+}
+
+function formatUtcShort(date: Date): string {
+  const hh = String(date.getUTCHours()).padStart(2, '0')
+  const min = String(date.getUTCMinutes()).padStart(2, '0')
+  return `${hh}:${min}`
 }

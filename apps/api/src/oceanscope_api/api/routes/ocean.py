@@ -7,11 +7,13 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from oceanscope_api.db.session import get_session
+from oceanscope_api.hazards.eonet import NasaEonetService, get_eonet_service
 from oceanscope_api.ocean.buoys import NoaaNdbcBuoyService, get_ndbc_buoy_service
 from oceanscope_api.ocean.cables import SubmarineCableService, get_submarine_cable_service
 from oceanscope_api.ocean.contracts import MarineForecastQuery
 from oceanscope_api.ocean.corridors import build_maritime_corridors_snapshot
 from oceanscope_api.ocean.repository import SqlAlchemyMarineForecastRepository
+from oceanscope_api.ocean.route_planner import build_great_circle_route_plan
 from oceanscope_api.ocean.service import MarineForecastQueryService
 from oceanscope_api.ocean.weather_field import (
     MarineWeatherFieldService,
@@ -493,4 +495,118 @@ def get_live_ndbc_buoys(
         total_catalog_stations=snapshot.total_catalog_stations,
         returned_stations=snapshot.returned_stations,
         buoys=[NdbcBuoyResponse.model_validate(item) for item in snapshot.buoys],
+    )
+
+
+class RouteWaypointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+    cumulative_nm: int
+
+
+class SpeedEtaEstimateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    label: str
+    speed_kn: float
+    hours: float
+    days: float
+
+
+class RouteHazardHitResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    source: str
+    title: str
+    distance_km: int
+    latitude: float
+    longitude: float
+
+
+class RoutePlanResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    content_label: Literal["DERIVED"]
+    weather_source_state: Literal["LIVE", "CACHED", "OFFLINE"]
+    from_label: str
+    to_label: str
+    from_latitude: float
+    from_longitude: float
+    to_latitude: float
+    to_longitude: float
+    distance_nm: int
+    distance_km: int
+    initial_bearing_deg: float
+    requested_speed_kn: float
+    eta_estimates: list[SpeedEtaEstimateResponse]
+    max_wind_kn: float | None
+    max_wave_m: float | None
+    max_current_kmh: float | None
+    min_temp_c: float | None
+    max_temp_c: float | None
+    nearby_cable_names: list[str]
+    nearby_hazards: list[RouteHazardHitResponse]
+    waypoints: list[RouteWaypointResponse]
+    attribution_text: str
+    warning: str
+
+
+def get_eonet_for_route() -> NasaEonetService:
+    return get_eonet_service()
+
+
+@router.get("/route-plan", response_model=RoutePlanResponse)
+def get_route_plan(
+    weather_service: Annotated[MarineWeatherFieldService, Depends(get_weather_field_service)],
+    cable_service: Annotated[SubmarineCableService, Depends(get_submarine_cable_dependency)],
+    eonet_service: Annotated[NasaEonetService, Depends(get_eonet_for_route)],
+    from_lat: Annotated[float, Query(ge=-90, le=90)],
+    from_lon: Annotated[float, Query(ge=-180, le=180)],
+    to_lat: Annotated[float, Query(ge=-90, le=90)],
+    to_lon: Annotated[float, Query(ge=-180, le=180)],
+    from_label: str | None = None,
+    to_label: str | None = None,
+    speed_kn: Annotated[float, Query(ge=5, le=40)] = 18.0,
+) -> RoutePlanResponse:
+    """Compute a WGS 84 great-circle reference route with ETA and corridor weather/risk screen."""
+    plan = build_great_circle_route_plan(
+        from_lat=from_lat,
+        from_lon=from_lon,
+        to_lat=to_lat,
+        to_lon=to_lon,
+        from_label=from_label,
+        to_label=to_label,
+        speed_kn=speed_kn,
+        weather_service=weather_service,
+        cable_service=cable_service,
+        eonet_service=eonet_service,
+    )
+    return RoutePlanResponse(
+        generated_at=plan.generated_at,
+        content_label=plan.content_label,
+        weather_source_state=plan.weather_source_state,
+        from_label=plan.from_label,
+        to_label=plan.to_label,
+        from_latitude=plan.from_latitude,
+        from_longitude=plan.from_longitude,
+        to_latitude=plan.to_latitude,
+        to_longitude=plan.to_longitude,
+        distance_nm=plan.distance_nm,
+        distance_km=plan.distance_km,
+        initial_bearing_deg=plan.initial_bearing_deg,
+        requested_speed_kn=plan.requested_speed_kn,
+        eta_estimates=[SpeedEtaEstimateResponse.model_validate(e) for e in plan.eta_estimates],
+        max_wind_kn=plan.max_wind_kn,
+        max_wave_m=plan.max_wave_m,
+        max_current_kmh=plan.max_current_kmh,
+        min_temp_c=plan.min_temp_c,
+        max_temp_c=plan.max_temp_c,
+        nearby_cable_names=list(plan.nearby_cable_names),
+        nearby_hazards=[RouteHazardHitResponse.model_validate(h) for h in plan.nearby_hazards],
+        waypoints=[RouteWaypointResponse.model_validate(w) for w in plan.waypoints],
+        attribution_text=plan.attribution_text,
+        warning=plan.warning,
     )

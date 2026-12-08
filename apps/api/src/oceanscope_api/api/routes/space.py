@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 
 from oceanscope_api.space.aurora import NoaaAuroraService, get_aurora_service
@@ -141,4 +141,68 @@ def get_live_aurora(
         max_probability_south=snapshot.max_probability_south,
         total_points=snapshot.total_points,
         points=[AuroraPointResponse.model_validate(pt) for pt in snapshot.points],
+    )
+
+
+class SatellitePassResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    norad_id: int
+    object_name: str
+    display_name: str
+    category: Literal["station", "ocean", "weather"]
+    rise_at: datetime
+    max_elevation_at: datetime
+    set_at: datetime
+    duration_seconds: int
+    max_elevation_deg: float
+    min_slant_range_km: float
+    arc_points: list[OrbitPointResponse]
+
+
+class SatellitePassesSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    observer_latitude: float
+    observer_longitude: float
+    horizon_hours: int
+    min_elevation_deg: float
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    attribution_text: str
+    warning: str
+    total_passes: int
+    passes: list[SatellitePassResponse]
+
+
+@router.get("/passes", response_model=SatellitePassesSnapshotResponse)
+def get_satellite_passes(
+    service: Annotated[CelesTrakSatelliteService, Depends(get_satellite_dependency)],
+    latitude: Annotated[float, Query(ge=-90, le=90)],
+    longitude: Annotated[float, Query(ge=-180, le=180)],
+    hours: Annotated[int, Query(ge=1, le=48)] = 24,
+    min_elevation_deg: Annotated[float, Query(ge=5, le=60)] = 10.0,
+) -> SatellitePassesSnapshotResponse:
+    """Predict upcoming overhead satellite passes for a ground location."""
+    snapshot = service.predict_passes(
+        latitude=latitude,
+        longitude=longitude,
+        hours=hours,
+        min_elevation_deg=min_elevation_deg,
+    )
+    return SatellitePassesSnapshotResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        observer_latitude=snapshot.observer_latitude,
+        observer_longitude=snapshot.observer_longitude,
+        horizon_hours=snapshot.horizon_hours,
+        min_elevation_deg=snapshot.min_elevation_deg,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        total_passes=snapshot.total_passes,
+        passes=[SatellitePassResponse.model_validate(item) for item in snapshot.passes],
     )

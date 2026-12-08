@@ -37,6 +37,35 @@ export interface SatellitesSnapshotResponse {
   satellites: SatelliteOrbitRecord[]
 }
 
+export interface SatellitePassEvent {
+  norad_id: number
+  object_name: string
+  display_name: string
+  category: 'station' | 'ocean' | 'weather'
+  rise_at: string
+  max_elevation_at: string
+  set_at: string
+  duration_seconds: number
+  max_elevation_deg: number
+  min_slant_range_km: number
+  arc_points: OrbitPoint[]
+}
+
+export interface SatellitePassesSnapshotResponse {
+  generated_at: string
+  retrieved_at: string
+  observer_latitude: number
+  observer_longitude: number
+  horizon_hours: number
+  min_elevation_deg: number
+  content_label: 'MODEL DATA'
+  source_state: 'LIVE' | 'CACHED'
+  attribution_text: string
+  warning: string
+  total_passes: number
+  passes: SatellitePassEvent[]
+}
+
 export async function fetchLiveSatellites(
   options: { refresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<SatellitesSnapshotResponse> {
@@ -49,4 +78,27 @@ export async function fetchLiveSatellites(
     throw new Error(`在轨卫星轨道接口请求失败 (${response.status})`)
   }
   return (await response.json()) as SatellitesSnapshotResponse
+}
+
+export async function fetchSatellitePasses(options: {
+  latitude: number
+  longitude: number
+  hours?: number
+  minElevationDeg?: number
+  signal?: AbortSignal
+}): Promise<SatellitePassesSnapshotResponse> {
+  const params = new URLSearchParams({
+    latitude: options.latitude.toFixed(4),
+    longitude: options.longitude.toFixed(4),
+    hours: String(options.hours ?? 24),
+    min_elevation_deg: String(options.minElevationDeg ?? 10),
+  })
+  const response = await fetch(`/space/passes?${params.toString()}`, {
+    signal: options.signal,
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(`卫星过境预测接口请求失败 (${response.status})`)
+  }
+  return (await response.json()) as SatellitePassesSnapshotResponse
 }

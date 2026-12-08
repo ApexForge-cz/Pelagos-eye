@@ -344,4 +344,95 @@ describe('MultiDomainInspector (TEST DATA)', () => {
     expect(screen.getByText('南北极实时极光监测')).toBeInTheDocument()
     expect(screen.getByText(/G1 弱地磁暴/)).toBeInTheDocument()
   })
+
+  it('renders two-point great-circle route plan and 24h satellite pass predictor cards', () => {
+    const onFocus = vi.fn()
+    const onSelectPass = vi.fn()
+    const { rerender } = render(
+      <MultiDomainInspector
+        selection={{
+          kind: 'route',
+          plan: {
+            generated_at: '2026-12-08T09:00:00Z',
+            content_label: 'DERIVED',
+            weather_source_state: 'LIVE',
+            from_label: 'Shanghai (CNSHA)',
+            to_label: 'Singapore (SGSIN)',
+            from_latitude: 31.23,
+            from_longitude: 121.47,
+            to_latitude: 1.26,
+            to_longitude: 103.82,
+            distance_nm: 2050,
+            distance_km: 3796,
+            initial_bearing_deg: 214,
+            requested_speed_kn: 18,
+            eta_estimates: [
+              { label: '经济散货 (14 kt)', speed_kn: 14, hours: 146.4, days: 6.1 },
+              { label: '标准集装箱 (18 kt)', speed_kn: 18, hours: 113.9, days: 4.7 },
+              { label: '高速班轮 (22 kt)', speed_kn: 22, hours: 93.2, days: 3.9 },
+            ],
+            max_wind_kn: 21.5,
+            max_wave_m: 2.3,
+            max_current_kmh: 1.9,
+            min_temp_c: 12,
+            max_temp_c: 29,
+            nearby_cable_names: ['APG (TEST DATA)'],
+            nearby_hazards: [],
+            waypoints: [
+              { latitude: 31.23, longitude: 121.47, cumulative_nm: 0 },
+              { latitude: 1.26, longitude: 103.82, cumulative_nm: 2050 },
+            ],
+            attribution_text: 'TEST DATA',
+            warning: 'DERIVED',
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+    expect(screen.getByText(/2,050 NM/)).toBeInTheDocument()
+    expect(screen.getByText(/APG \(TEST DATA\)/)).toBeInTheDocument()
+
+    const passObj = {
+      norad_id: 48274,
+      object_name: 'CSS (TIANHE)',
+      display_name: '中国天宫空间站 · 天和核心舱',
+      category: 'station' as const,
+      rise_at: '2026-12-08T11:20:00Z',
+      max_elevation_at: '2026-12-08T11:24:00Z',
+      set_at: '2026-12-08T11:28:00Z',
+      duration_seconds: 480,
+      max_elevation_deg: 64.2,
+      min_slant_range_km: 430.5,
+      arc_points: [{ latitude: 31.2, longitude: 121.4, altitude_km: 396 }],
+    }
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'passes',
+          label: '上海港 (CNSHA)',
+          activePassIndex: 0,
+          snapshot: {
+            generated_at: '2026-12-08T09:00:00Z',
+            retrieved_at: '2026-12-08T09:00:00Z',
+            observer_latitude: 31.23,
+            observer_longitude: 121.47,
+            horizon_hours: 24,
+            min_elevation_deg: 10,
+            content_label: 'MODEL DATA',
+            source_state: 'LIVE',
+            attribution_text: 'TEST DATA CelesTrak',
+            warning: 'MODEL DATA',
+            total_passes: 1,
+            passes: [passObj],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+        onSelectPassIndex={onSelectPass}
+      />,
+    )
+    expect(screen.getByText(/上海港 \(CNSHA\) 上空过境时刻表/)).toBeInTheDocument()
+    expect(screen.getByText(/仰角 64°/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /中国天宫空间站/ }))
+    expect(onSelectPass).toHaveBeenCalledWith(0, passObj)
+  })
 })

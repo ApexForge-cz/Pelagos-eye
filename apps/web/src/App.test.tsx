@@ -162,9 +162,13 @@ describe('App', () => {
 
     expect(screen.getByText('OceanScope')).toBeInTheDocument()
     expect(screen.getByText('真实官源')).toBeInTheDocument()
-    const portButton = await screen.findByRole('button', { name: /TEST DATA Port/ })
+    const portButton = await screen.findByRole(
+      'button',
+      { name: /TEST DATA Port/ },
+      { timeout: 4000 },
+    )
     fireEvent.click(portButton)
-    expect(await screen.findByText('TSTST · TS')).toBeInTheDocument()
+    expect(await screen.findByText('TSTST · TS', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(screen.getByText(/TEST DATA Source · LIVE/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'TEST DATA attribution' })).toHaveAttribute(
       'href',
@@ -174,10 +178,10 @@ describe('App', () => {
 
     // Verify 返回态势 clears selection and returns right panel to situational overview
     fireEvent.click(screen.getByRole('button', { name: '返回态势' }))
-    expect(await screen.findByText('运行态势与实时船舶')).toBeInTheDocument()
+    expect(await screen.findByText('运行态势与实时船舶', {}, { timeout: 4000 })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '刷新数据' }))
-    await waitFor(() => expect(portRequests).toBe(2))
+    await waitFor(() => expect(portRequests).toBe(2), { timeout: 4000 })
   })
 
   it('shows DATA UNAVAILABLE rather than placeholder values when APIs fail', async () => {

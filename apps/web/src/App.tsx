@@ -40,6 +40,16 @@ import {
   type RiskReviewStatus,
 } from './api/analytics'
 import { fetchLiveFlights, type LiveAircraftRecord, type LiveFlightsResponse } from './api/aviation'
+import {
+  fetchAuroraSnapshot,
+  fetchEonetEvents,
+  fetchNdbcBuoys,
+  type AuroraSnapshotResponse,
+  type EonetEventRecord,
+  type EonetSnapshotResponse,
+  type NdbcBuoyRecord,
+  type NdbcBuoysSnapshotResponse,
+} from './api/earthLive'
 import type { LiveAisPosition } from './api/liveAis'
 import { openLiveAisSocket } from './api/liveAisSocket'
 import { createInitialLiveAisState, reduceLiveAisEvent } from './api/liveAisState'
@@ -127,6 +137,8 @@ type RankTab =
   | 'flights'
   | 'corridors'
   | 'cables'
+  | 'buoys'
+  | 'eonet'
   | 'hazards'
   | 'weather'
   | 'seismic'
@@ -185,12 +197,15 @@ export function App() {
   const [satellitesVisible, setSatellitesVisible] = useState(true)
   const [voyagesVisible, setVoyagesVisible] = useState(true)
   const [cablesVisible, setCablesVisible] = useState(true)
+  const [auroraVisible, setAuroraVisible] = useState(true)
+  const [eonetVisible, setEonetVisible] = useState(true)
+  const [buoysVisible, setBuoysVisible] = useState(true)
   const [tourActive, setTourActive] = useState(false)
   const [inspectMarine, setInspectMarine] = useState(false)
   const [spatialMode, setSpatialMode] = useState<SpatialMode>(initialSpatialMode)
   const [rendererNotice, setRendererNotice] = useState<string | null>(null)
 
-  // Multi-domain real live feeds (isolated aviation + space orbits + GDACS + Fintraffic AIS/voyages + submarine cables + corridors)
+  // Multi-domain real live feeds
   const [flightsData, setFlightsData] = useState<LiveFlightsResponse | null>(null)
   const [hazardsData, setHazardsData] = useState<GdacsHazardResponse | null>(null)
   const [fintrafficData, setFintrafficData] = useState<FintrafficAisResponse | null>(null)
@@ -198,6 +213,9 @@ export function App() {
   const [satellitesData, setSatellitesData] = useState<SatellitesSnapshotResponse | null>(null)
   const [voyagesData, setVoyagesData] = useState<RealShipVoyagesResponse | null>(null)
   const [cablesData, setCablesData] = useState<SubmarineCablesResponse | null>(null)
+  const [auroraData, setAuroraData] = useState<AuroraSnapshotResponse | null>(null)
+  const [eonetData, setEonetData] = useState<EonetSnapshotResponse | null>(null)
+  const [buoysData, setBuoysData] = useState<NdbcBuoysSnapshotResponse | null>(null)
   const [multiSelection, setMultiSelection] = useState<MultiDomainSelection | null>(null)
 
   // Phase 4/5/6/8/B3 real backend analytical states
@@ -273,6 +291,9 @@ export function App() {
         freshSatellites,
         freshVoyages,
         freshCables,
+        freshAurora,
+        freshEonet,
+        freshBuoys,
       ] = await Promise.all([
         refreshEarthquakesFeed('day'),
         loadWeatherField(true),
@@ -284,6 +305,9 @@ export function App() {
         fetchLiveSatellites({ refresh: true }).catch(() => null),
         fetchRealShipVoyages({ refresh: true }).catch(() => null),
         fetchSubmarineCables({ refresh: true }).catch(() => null),
+        fetchAuroraSnapshot({ refresh: true }).catch(() => null),
+        fetchEonetEvents({ refresh: true }).catch(() => null),
+        fetchNdbcBuoys({ refresh: true }).catch(() => null),
       ])
       if (freshWeather && Array.isArray(freshWeather.stations)) {
         setWeatherField(freshWeather)
@@ -301,6 +325,9 @@ export function App() {
         setSatellitesData(freshSatellites)
       if (freshVoyages && Array.isArray(freshVoyages.voyages)) setVoyagesData(freshVoyages)
       if (freshCables && Array.isArray(freshCables.cables)) setCablesData(freshCables)
+      if (freshAurora && Array.isArray(freshAurora.points)) setAuroraData(freshAurora)
+      if (freshEonet && Array.isArray(freshEonet.events)) setEonetData(freshEonet)
+      if (freshBuoys && Array.isArray(freshBuoys.buoys)) setBuoysData(freshBuoys)
       setRefreshKey((value) => value + 1)
       if (eqReport && freshWeather) {
         notify(
@@ -562,6 +589,64 @@ export function App() {
     [cablesData, focusCoordinate, notify],
   )
 
+  const selectEonetEvent = useCallback(
+    (event: EonetEventRecord) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setTourActive(false)
+      setMultiSelection({
+        kind: 'eonet',
+        event,
+        sourceState: eonetData?.source_state ?? 'LIVE',
+        attribution: eonetData?.attribution_text ?? 'NASA Earth Observatory EONET v3',
+      })
+      focusCoordinate(event.longitude, event.latitude, event.title, 2.25, false)
+      notify(`NASA 自然异动：${event.title}`, 'coral')
+    },
+    [eonetData, focusCoordinate, notify],
+  )
+
+  const selectNdbcBuoy = useCallback(
+    (buoy: NdbcBuoyRecord) => {
+      setSelected(null)
+      setSelectedLiveAisMmsi(null)
+      setMarine(null)
+      setPointWeather(null)
+      setTourActive(false)
+      setMultiSelection({
+        kind: 'buoy',
+        buoy,
+        sourceState: buoysData?.source_state ?? 'LIVE',
+        attribution: buoysData?.attribution_text ?? 'NOAA National Data Buoy Center (NDBC)',
+        globalGrid,
+      })
+      focusCoordinate(buoy.longitude, buoy.latitude, `浮标 #${buoy.station_id}`, 2.18, false)
+      notify(
+        `NOAA 实体浮标 #${buoy.station_id} · 浪 ${buoy.wave_height_m !== null ? `${buoy.wave_height_m.toFixed(1)}m` : '—'} · 风 ${buoy.wind_speed_kn !== null ? `${buoy.wind_speed_kn.toFixed(0)}kt` : '—'}`,
+        'emerald',
+      )
+    },
+    [buoysData, focusCoordinate, globalGrid, notify],
+  )
+
+  const inspectAurora = useCallback(() => {
+    if (!auroraData) return
+    setSelected(null)
+    setSelectedLiveAisMmsi(null)
+    setMarine(null)
+    setPointWeather(null)
+    setTourActive(false)
+    setAuroraVisible(true)
+    setMultiSelection({ kind: 'aurora', aurora: auroraData })
+    focusCoordinate(18, 70, '北极极光椭圆', 3.1, false)
+    notify(
+      `NOAA 空间天气：${auroraData.storm_scale} · 北极光最高 ${auroraData.max_probability_north}% / 南极光最高 ${auroraData.max_probability_south}%`,
+      'emerald',
+    )
+  }, [auroraData, focusCoordinate, notify])
+
   const selectSpatialMode = useCallback(
     (mode: SpatialMode) => {
       setRendererNotice(null)
@@ -682,6 +767,21 @@ export function App() {
         if (!controller.signal.aborted && Array.isArray(data.cables)) setCablesData(data)
       })
       .catch(() => {})
+    void fetchAuroraSnapshot({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.points)) setAuroraData(data)
+      })
+      .catch(() => {})
+    void fetchEonetEvents({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.events)) setEonetData(data)
+      })
+      .catch(() => {})
+    void fetchNdbcBuoys({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data.buoys)) setBuoysData(data)
+      })
+      .catch(() => {})
 
     return () => controller.abort()
   }, [refreshKey])
@@ -756,6 +856,21 @@ export function App() {
         void fetchLiveSatellites({ refresh: false })
           .then((data) => {
             if (Array.isArray(data.satellites)) setSatellitesData(data)
+          })
+          .catch(() => {})
+        void fetchAuroraSnapshot({ refresh: false })
+          .then((data) => {
+            if (Array.isArray(data.points)) setAuroraData(data)
+          })
+          .catch(() => {})
+        void fetchEonetEvents({ refresh: false })
+          .then((data) => {
+            if (Array.isArray(data.events)) setEonetData(data)
+          })
+          .catch(() => {})
+        void fetchNdbcBuoys({ refresh: false })
+          .then((data) => {
+            if (Array.isArray(data.buoys)) setBuoysData(data)
           })
           .catch(() => {})
       }
@@ -1627,6 +1742,49 @@ export function App() {
                     next ? 'coral' : 'default',
                   )
                 }}
+                aurora={auroraData}
+                auroraVisible={auroraVisible}
+                onToggleAurora={() => {
+                  const next = !auroraVisible
+                  setAuroraVisible(next)
+                  if (next && auroraData) {
+                    setMultiSelection({ kind: 'aurora', aurora: auroraData })
+                    focusCoordinate(18, 70, '北极极光椭圆', 3.1, false)
+                  }
+                  notify(
+                    next
+                      ? `NOAA 实时南北极光椭圆已开启 (${auroraData?.storm_scale ?? 'MODEL DATA'})`
+                      : '南北极光椭圆已隐藏',
+                    next ? 'emerald' : 'default',
+                  )
+                }}
+                onAuroraInspect={inspectAurora}
+                eonetEvents={eonetData?.events ?? []}
+                eonetVisible={eonetVisible}
+                onToggleEonet={() => {
+                  const next = !eonetVisible
+                  setEonetVisible(next)
+                  notify(
+                    next
+                      ? `NASA EONET 自然异动已开启 (${eonetData?.total_events ?? 0} 起：冰山/火山/风暴/林火)`
+                      : 'NASA 自然异动图层已隐藏',
+                    next ? 'coral' : 'default',
+                  )
+                }}
+                onEonetSelection={selectEonetEvent}
+                buoys={buoysData?.buoys ?? []}
+                buoysVisible={buoysVisible}
+                onToggleBuoys={() => {
+                  const next = !buoysVisible
+                  setBuoysVisible(next)
+                  notify(
+                    next
+                      ? `NOAA NDBC 实体物理海洋浮标已开启 (${buoysData?.returned_stations ?? 0} 座实测站)`
+                      : 'NOAA 实体浮标图层已隐藏',
+                    next ? 'emerald' : 'default',
+                  )
+                }}
+                onBuoySelection={selectNdbcBuoy}
                 tourActive={tourActive}
                 onToggleTour={() => {
                   setTourActive((prev) => {
@@ -1761,6 +1919,8 @@ export function App() {
                         { id: 'flights', label: '航班' },
                         { id: 'corridors', label: '航道' },
                         { id: 'cables', label: '光缆' },
+                        { id: 'buoys', label: '浮标' },
+                        { id: 'eonet', label: '异动' },
                         { id: 'hazards', label: '灾情' },
                         { id: 'weather', label: '风场' },
                         { id: 'seismic', label: '地震' },
@@ -1862,6 +2022,66 @@ export function App() {
                     </div>
                   ) : (
                     <p className="record-state">正在同步 TeleGeography 全球海底光缆网络…</p>
+                  )
+                ) : rankTab === 'buoys' ? (
+                  buoysData && buoysData.buoys.length > 0 ? (
+                    <div className="ranked-list">
+                      {buoysData.buoys.slice(0, 14).map((buoy, idx) => (
+                        <button
+                          key={buoy.station_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectNdbcBuoy(buoy)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {idx + 1}
+                          </span>
+                          <strong>浮标 #{buoy.station_id}</strong>
+                          <span>
+                            {buoy.wave_height_m !== null
+                              ? `浪 ${buoy.wave_height_m.toFixed(1)}m`
+                              : buoy.water_temp_c !== null
+                                ? `水 ${buoy.water_temp_c.toFixed(1)}°C`
+                                : 'LIVE'}
+                          </span>
+                          <small>
+                            {buoy.wind_speed_kn !== null
+                              ? `${buoy.wind_speed_kn.toFixed(0)} kt`
+                              : `${buoy.latitude.toFixed(0)}°`}
+                          </small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步 NOAA NDBC 全球实体物理浮标…</p>
+                  )
+                ) : rankTab === 'eonet' ? (
+                  eonetData && eonetData.events.length > 0 ? (
+                    <div className="ranked-list">
+                      {eonetData.events.slice(0, 14).map((ev, idx) => (
+                        <button
+                          key={ev.event_id}
+                          type="button"
+                          className="ranked-row is-clickable"
+                          onClick={() => selectEonetEvent(ev)}
+                        >
+                          <span className={`rank-badge is-r${Math.min(idx + 1, 5)}`}>
+                            {ev.category_id === 'seaLakeIce'
+                              ? '冰'
+                              : ev.category_id === 'volcanoes'
+                                ? '火'
+                                : ev.category_id === 'severeStorms'
+                                  ? '风'
+                                  : '林'}
+                          </span>
+                          <strong>{ev.title}</strong>
+                          <span>{ev.track_points.length} 点</span>
+                          <small>{ev.latest_date ? ev.latest_date.slice(5, 10) : 'NASA'}</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="record-state">正在同步 NASA EONET 全球自然异动事件…</p>
                   )
                 ) : rankTab === 'flights' ? (
                   flightsData && flightsData.flights.length > 0 ? (

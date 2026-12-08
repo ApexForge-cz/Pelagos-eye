@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
+from oceanscope_api.space.aurora import NoaaAuroraService, get_aurora_service
 from oceanscope_api.space.celestrak import (
     CelesTrakSatelliteService,
     get_satellite_service,
@@ -78,4 +79,66 @@ def get_live_satellites(
         source_urls=list(snapshot.source_urls),
         total_satellites=snapshot.total_satellites,
         satellites=[SatelliteOrbitResponse.model_validate(item) for item in snapshot.satellites],
+    )
+
+
+class AuroraPointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    latitude: float
+    longitude: float
+    probability: int
+
+
+class AuroraSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    observation_time: str | None
+    forecast_time: str | None
+    content_label: Literal["MODEL DATA"]
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    warning: str
+    source_urls: list[str]
+    kp_index: float | None
+    kp_observed_at: str | None
+    storm_scale: str
+    max_probability_north: int
+    max_probability_south: int
+    total_points: int
+    points: list[AuroraPointResponse]
+
+
+def get_aurora_dependency() -> NoaaAuroraService:
+    return get_aurora_service()
+
+
+@router.get("/aurora", response_model=AuroraSnapshotResponse)
+def get_live_aurora(
+    service: Annotated[NoaaAuroraService, Depends(get_aurora_dependency)],
+    refresh: bool = False,
+) -> AuroraSnapshotResponse:
+    """Return real-time NOAA SWPC OVATION polar aurora oval and planetary Kp index."""
+    snapshot = service.get_aurora(force_refresh=refresh)
+    return AuroraSnapshotResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        observation_time=snapshot.observation_time,
+        forecast_time=snapshot.forecast_time,
+        content_label=snapshot.content_label,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        kp_index=snapshot.kp_index,
+        kp_observed_at=snapshot.kp_observed_at,
+        storm_scale=snapshot.storm_scale,
+        max_probability_north=snapshot.max_probability_north,
+        max_probability_south=snapshot.max_probability_south,
+        total_points=snapshot.total_points,
+        points=[AuroraPointResponse.model_validate(pt) for pt in snapshot.points],
     )

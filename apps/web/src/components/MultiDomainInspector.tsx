@@ -1,4 +1,5 @@
 import type { LiveAircraftRecord } from '../api/aviation'
+import type { AuroraSnapshotResponse, EonetEventRecord, NdbcBuoyRecord } from '../api/earthLive'
 import type {
   FintrafficVessel,
   GdacsHazardEvent,
@@ -7,14 +8,19 @@ import type {
   SubmarineCable,
 } from '../api/maritimeLive'
 import type { SatelliteOrbitRecord } from '../api/space'
+import type { GlobalWeatherGridData } from '../api/spatial'
 import {
   getAircraftProfile,
+  getAuroraStormProfile,
   getCorridorProfile,
+  getEonetCategoryProfile,
   getHazardProfile,
   getSatelliteProfile,
+  getSeaWeatherAssessment,
   getShipTypeProfile,
   getSubmarineCableProfile,
 } from './domainProfiles'
+import { sampleGlobalGridPoint } from './globeFlowField'
 import {
   ALERT_LEVEL_ZH,
   HAZARD_TYPE_ZH,
@@ -43,6 +49,15 @@ export type MultiDomainSelection =
   | { kind: 'satellite'; satellite: SatelliteOrbitRecord; sourceState: string; attribution: string }
   | { kind: 'voyage'; voyage: RealShipVoyage; sourceState: string; attribution: string }
   | { kind: 'cable'; cable: SubmarineCable; sourceState: string; attribution: string }
+  | { kind: 'eonet'; event: EonetEventRecord; sourceState: string; attribution: string }
+  | {
+      kind: 'buoy'
+      buoy: NdbcBuoyRecord
+      sourceState: string
+      attribution: string
+      globalGrid?: GlobalWeatherGridData | null
+    }
+  | { kind: 'aurora'; aurora: AuroraSnapshotResponse }
 
 interface MultiDomainInspectorProps {
   selection: MultiDomainSelection
@@ -626,6 +641,273 @@ export function MultiDomainInspector({
         <p className="detail-provenance">
           <strong>公开来源：</strong>
           {selection.attribution}（宏观海底参考位置，不作海底施工或抛锚依据）。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'eonet') {
+    const { event } = selection
+    const cat = getEonetCategoryProfile(event.category_id)
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">NASA EONET 全球自然异动 · {cat.labelZh}</span>
+            <h3>{event.title}</h3>
+          </div>
+          <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <div className="detail-brief-box is-teal">
+          <span className="detail-brief-tag">事件类型与影响说明</span>
+          <p>{cat.summary}</p>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>NASA 事件编号 / 官方分类</dt>
+            <dd>
+              {event.event_id} · {event.category_title}
+            </dd>
+          </div>
+          <div>
+            <dt>最新观测坐标 (WGS 84)</dt>
+            <dd>
+              {event.latitude.toFixed(3)}°, {event.longitude.toFixed(3)}°
+            </dd>
+          </div>
+          <div>
+            <dt>最新记录时间 / 轨迹点数</dt>
+            <dd>
+              {event.latest_date ? event.latest_date.slice(0, 16).replace('T', ' ') + ' UTC' : '—'}{' '}
+              · 追踪点 {event.track_points.length} 个
+            </dd>
+          </div>
+          {event.magnitude_value !== null && (
+            <div>
+              <dt>卫星测量规模 / 强度</dt>
+              <dd>
+                {event.magnitude_value.toLocaleString()} {event.magnitude_unit ?? ''}
+              </dd>
+            </div>
+          )}
+        </dl>
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() => onFocusCoordinate(event.longitude, event.latitude, event.title, 2.15)}
+          >
+            拉近定位事件
+          </button>
+          {(event.source_url ?? event.eonet_link) && (
+            <a
+              className="mini-action-btn"
+              href={event.source_url ?? event.eonet_link ?? '#'}
+              target="_blank"
+              rel="noreferrer"
+            >
+              NASA 官方事件源 ↗
+            </a>
+          )}
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方来源：</strong>
+          {selection.attribution}。用于宏观自然异动追踪，不能替代官方海事航行警告。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'buoy') {
+    const { buoy, globalGrid } = selection
+    const seaAssess = getSeaWeatherAssessment(buoy.wind_speed_kn, buoy.wave_height_m)
+    const modelSample = globalGrid
+      ? sampleGlobalGridPoint(globalGrid, buoy.longitude, buoy.latitude)
+      : null
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">NOAA NDBC 实体物理浮标 · 实测传感器</span>
+            <h3>海洋浮标站 #{buoy.station_id}</h3>
+          </div>
+          <span className="state-badge is-live">{selection.sourceState}</span>
+        </div>
+
+        <div className="detail-brief-box is-emerald">
+          <span className="detail-brief-tag">
+            实测海况解读 · DERIVED · {seaAssess.beaufort} / {seaAssess.seaState}
+          </span>
+          <p>{seaAssess.summary}</p>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>有效浪高 / 主浪周期（物理实测）</dt>
+            <dd>
+              {buoy.wave_height_m !== null ? `${buoy.wave_height_m.toFixed(2)} 米` : '未配置传感器'}
+              {buoy.dominant_wave_period_s !== null
+                ? ` · 周期 ${buoy.dominant_wave_period_s.toFixed(1)} 秒`
+                : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>实测风速 / 阵风 / 风向</dt>
+            <dd>
+              {buoy.wind_speed_kn !== null ? `${buoy.wind_speed_kn.toFixed(1)} 节` : '—'}
+              {buoy.wind_gust_kn !== null ? `（阵风 ${buoy.wind_gust_kn.toFixed(1)} 节）` : ''}
+              {buoy.wind_direction_deg !== null ? ` · ${buoy.wind_direction_deg}°` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>海水表温 / 气温 / 海平面气压</dt>
+            <dd>
+              水温 {buoy.water_temp_c !== null ? `${buoy.water_temp_c.toFixed(1)}°C` : '—'} · 气温{' '}
+              {buoy.air_temp_c !== null ? `${buoy.air_temp_c.toFixed(1)}°C` : '—'} · 气压{' '}
+              {buoy.pressure_hpa !== null ? `${buoy.pressure_hpa.toFixed(1)} hPa` : '—'}
+            </dd>
+          </div>
+          {modelSample && (
+            <div>
+              <dt>浮标实测 vs Open-Meteo 数值模型对照 (MODEL DATA)</dt>
+              <dd>
+                风速：实测{' '}
+                {buoy.wind_speed_kn !== null ? `${buoy.wind_speed_kn.toFixed(1)} kt` : '—'} vs 模型{' '}
+                {modelSample.windSpeedKn !== null
+                  ? `${modelSample.windSpeedKn.toFixed(1)} kt`
+                  : '—'}
+                {' · '}气温：实测{' '}
+                {buoy.air_temp_c !== null ? `${buoy.air_temp_c.toFixed(1)}°C` : '—'} vs 模型{' '}
+                {modelSample.temperatureC !== null
+                  ? `${modelSample.temperatureC.toFixed(1)}°C`
+                  : '—'}
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>布放坐标与最近实测时间 (UTC)</dt>
+            <dd>
+              {buoy.latitude.toFixed(3)}°, {buoy.longitude.toFixed(3)}° ·{' '}
+              {buoy.observed_at.slice(0, 16).replace('T', ' ')}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() =>
+              onFocusCoordinate(buoy.longitude, buoy.latitude, `浮标 #${buoy.station_id}`, 2.1)
+            }
+          >
+            定位实体浮标
+          </button>
+          <a className="mini-action-btn" href={buoy.station_url} target="_blank" rel="noreferrer">
+            NOAA 浮标站页 ↗
+          </a>
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方实测来源：</strong>
+          {selection.attribution}（真实物理传感器观测，区别于数值模型预报）。
+        </p>
+      </div>
+    )
+  }
+
+  if (selection.kind === 'aurora') {
+    const { aurora } = selection
+    const storm = getAuroraStormProfile(aurora.storm_scale, aurora.kp_index)
+    return (
+      <div className="inspector-body detail-card">
+        <div className="detail-head">
+          <div>
+            <span className="detail-eyebrow">NOAA SWPC 空间天气 · 极光椭圆</span>
+            <h3>南北极实时极光监测</h3>
+          </div>
+          <span className="content-pill is-model">MODEL DATA</span>
+        </div>
+
+        <div className="detail-brief-box is-emerald">
+          <span className="detail-brief-tag">
+            地磁活动等级 · {storm.levelLabel}
+            {aurora.kp_index !== null ? ` (Kp ${aurora.kp_index.toFixed(2)})` : ''}
+          </span>
+          <p>{storm.summary}</p>
+        </div>
+
+        <dl className="detail-facts">
+          <div>
+            <dt>行星地磁指数 (Estimated Kp) / 风暴分级</dt>
+            <dd>
+              {aurora.kp_index !== null ? `Kp ${aurora.kp_index.toFixed(2)}` : '—'} ·{' '}
+              {aurora.storm_scale}
+            </dd>
+          </div>
+          <div>
+            <dt>北极圈 / 南极圈最高极光概率</dt>
+            <dd>
+              北极光最高 {aurora.max_probability_north}% · 南极光最高 {aurora.max_probability_south}
+              %
+            </dd>
+          </div>
+          <div>
+            <dt>OVATION 预报网格点数 / 预报时间 (UTC)</dt>
+            <dd>
+              {aurora.total_points.toLocaleString()} 个活跃极光网格 ·{' '}
+              {aurora.forecast_time ? aurora.forecast_time.slice(0, 16).replace('T', ' ') : '—'}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() => onFocusCoordinate(18, 72, '北极极光椭圆', 3.0)}
+          >
+            飞掠北极光圈
+          </button>
+          <button
+            type="button"
+            className="mini-action-btn"
+            onClick={() => onFocusCoordinate(110, -74, '南极极光椭圆', 3.0)}
+          >
+            飞掠南极光圈
+          </button>
+          <a
+            className="mini-action-btn"
+            href="https://www.swpc.noaa.gov/products/aurora-30-minute-forecast"
+            target="_blank"
+            rel="noreferrer"
+          >
+            NOAA SWPC 官网 ↗
+          </a>
+          {onClose && (
+            <button type="button" className="mini-action-btn" onClick={onClose}>
+              关闭详情
+            </button>
+          )}
+        </div>
+
+        <p className="detail-provenance">
+          <strong>官方来源：</strong>
+          {aurora.attribution_text}（{aurora.source_state}）。
         </p>
       </div>
     )

@@ -553,3 +553,92 @@ export function getHazardProfile(eventType: string, alertLevel: string): string 
   }
   return `${typeDesc[eventType] ?? 'UN / 欧盟委员会 GDACS 全球多灾种实时预警事件。'}${levelDesc[alertLevel] ?? ''}`
 }
+
+export function getEonetCategoryProfile(categoryId: string): {
+  labelZh: string
+  summary: string
+} {
+  const map: Record<string, { labelZh: string; summary: string }> = {
+    seaLakeIce: {
+      labelZh: '巨型冰山 / 海冰漂移',
+      summary:
+        'NASA 与国家冰中心 (NIC) 持续卫星追踪的大型冰山或海冰异常漂移事件，对高纬航道（南大洋/北大西洋）航行构成直接碰撞风险。',
+    },
+    volcanoes: {
+      labelZh: '活跃火山喷发',
+      summary:
+        '全球活火山持续喷发或火山灰羽流监测事件，喷发浮石带与火山灰云可同时影响周边海运通道与国际高空航线。',
+    },
+    severeStorms: {
+      labelZh: '强海洋风暴 / 气旋',
+      summary:
+        'NASA 地球观测站追踪的活跃热带或温带气旋系统，伴随强风巨浪，可结合本平台全球风浪与 GDACS 预警联动研判。',
+    },
+    wildfires: {
+      labelZh: '大型林火与烟羽',
+      summary:
+        '卫星热异常监测到的活跃大型野火事件，大范围烟尘羽流有时可飘移至沿海空域并降低近岸港口能见度。',
+    },
+    floods: {
+      labelZh: '重大洪涝事件',
+      summary: '流域或沿海洪涝灾害，可能对河口港区作业、航道水位及集疏运通道造成阶段性冲击。',
+    },
+    dustHaze: {
+      labelZh: '沙尘 / 烟霾羽流',
+      summary: '跨海输送的大范围沙尘或雾霾羽流，可能显著降低红海、波斯湾或西非外海通航能见度。',
+    },
+  }
+  return (
+    map[categoryId] ?? {
+      labelZh: '全球自然异动',
+      summary: 'NASA Earth Observatory 自然事件追踪器 (EONET) 收录的全球活跃地球观测事件。',
+    }
+  )
+}
+
+export function getAuroraStormProfile(
+  stormScale: string,
+  kpIndex: number | null,
+): {
+  levelLabel: string
+  summary: string
+} {
+  const map: Record<string, { levelLabel: string; summary: string }> = {
+    G0: {
+      levelLabel: 'G0 地磁平静',
+      summary:
+        '当前地球磁场总体平静，极光主要局限于高纬极圈附近（挪威北部、冰岛、阿拉斯加、南极洲），卫星与高纬 GNSS 导航运行正常。',
+    },
+    G1: {
+      levelLabel: 'G1 弱地磁暴',
+      summary:
+        '高纬极光椭圆有所增强扩张，极地航空高频 (HF) 通信与高纬精密 GNSS 定位可能出现轻度抖动。',
+    },
+    G2: {
+      levelLabel: 'G2 中等地磁暴',
+      summary:
+        '极光可见范围向中纬扩张，低轨卫星大气阻力轻微上升，高纬船舶与极地航线需关注无线电通信衰减。',
+    },
+    G3: {
+      levelLabel: 'G3 强地磁暴',
+      summary:
+        '强烈太阳风冲击磁层，极光环显著明亮并大幅南扩/北扩，可能引发间歇性卫星导航误差与高频无线电中断。',
+    },
+    G4: {
+      levelLabel: 'G4 严重地磁暴',
+      summary:
+        '严重空间天气事件，卫星表面充电与低轨轨道衰减风险升高，多地可见显著极光，建议重点复核极地与跨洋通信链路。',
+    },
+    G5: {
+      levelLabel: 'G5 特大地磁暴',
+      summary:
+        '极端空间天气事件，极光可推进至中低纬度，对星载电子系统、GNSS 导航与高频无线电存在显著影响。',
+    },
+  }
+  const hit = map[stormScale]
+  if (hit) return hit
+  return {
+    levelLabel: kpIndex !== null ? `Kp ${kpIndex.toFixed(1)}` : '实时空间天气监测',
+    summary: '基于 NOAA 空间天气预报中心 (SWPC) OVATION Prime 模型推演的南北极实时极光概率环带。',
+  }
+}

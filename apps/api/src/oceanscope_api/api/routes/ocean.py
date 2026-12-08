@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from oceanscope_api.db.session import get_session
+from oceanscope_api.ocean.buoys import NoaaNdbcBuoyService, get_ndbc_buoy_service
 from oceanscope_api.ocean.cables import SubmarineCableService, get_submarine_cable_service
 from oceanscope_api.ocean.contracts import MarineForecastQuery
 from oceanscope_api.ocean.corridors import build_maritime_corridors_snapshot
@@ -432,4 +433,64 @@ def get_submarine_cables(
         total_catalog_cables=snapshot.total_catalog_cables,
         returned_cables=snapshot.returned_cables,
         cables=[SubmarineCableResponse.model_validate(item) for item in snapshot.cables],
+    )
+
+
+class NdbcBuoyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    station_id: str
+    latitude: float
+    longitude: float
+    observed_at: str
+    wind_direction_deg: int | None
+    wind_speed_kn: float | None
+    wind_gust_kn: float | None
+    wave_height_m: float | None
+    dominant_wave_period_s: float | None
+    pressure_hpa: float | None
+    air_temp_c: float | None
+    water_temp_c: float | None
+    station_url: str
+
+
+class NdbcBuoysSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: datetime
+    retrieved_at: datetime
+    source_state: Literal["LIVE", "CACHED"]
+    cache_age_seconds: int | None
+    attribution_text: str
+    coverage: str
+    warning: str
+    source_urls: list[str]
+    total_catalog_stations: int
+    returned_stations: int
+    buoys: list[NdbcBuoyResponse]
+
+
+def get_ndbc_buoy_dependency() -> NoaaNdbcBuoyService:
+    return get_ndbc_buoy_service()
+
+
+@router.get("/buoys", response_model=NdbcBuoysSnapshotResponse)
+def get_live_ndbc_buoys(
+    service: Annotated[NoaaNdbcBuoyService, Depends(get_ndbc_buoy_dependency)],
+    refresh: bool = False,
+) -> NdbcBuoysSnapshotResponse:
+    """Return live in-situ NOAA NDBC physical ocean buoy measurements."""
+    snapshot = service.get_buoys(force_refresh=refresh)
+    return NdbcBuoysSnapshotResponse(
+        generated_at=snapshot.generated_at,
+        retrieved_at=snapshot.retrieved_at,
+        source_state=snapshot.source_state,
+        cache_age_seconds=snapshot.cache_age_seconds,
+        attribution_text=snapshot.attribution_text,
+        coverage=snapshot.coverage,
+        warning=snapshot.warning,
+        source_urls=list(snapshot.source_urls),
+        total_catalog_stations=snapshot.total_catalog_stations,
+        returned_stations=snapshot.returned_stations,
+        buoys=[NdbcBuoyResponse.model_validate(item) for item in snapshot.buoys],
     )

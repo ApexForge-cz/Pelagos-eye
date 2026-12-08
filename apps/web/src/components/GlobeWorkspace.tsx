@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import {
   Activity,
   Anchor,
+  Bookmark,
   Cable,
+  Camera,
   Clock3,
   CloudLightning,
   Compass,
@@ -132,6 +134,12 @@ export interface CameraTarget {
   nonce: number
 }
 
+export interface DemoSceneItem {
+  id: string
+  label: string
+  description: string
+}
+
 interface GlobeWorkspaceProps {
   ports: PortRecord[]
   earthquakes: EarthquakeRecord[]
@@ -205,6 +213,8 @@ interface GlobeWorkspaceProps {
   } | null
   timeOffsetMinutes?: number
   onTimeOffsetChange?: (minutes: number) => void
+  demoScenes?: DemoSceneItem[]
+  onSelectDemoScene?: (sceneId: string) => void
   tourActive?: boolean
   onToggleTour?: () => void
   onUserInteract?: () => void
@@ -345,6 +355,8 @@ export function GlobeWorkspace({
   highlightedPass = null,
   timeOffsetMinutes = 0,
   onTimeOffsetChange,
+  demoScenes = [],
+  onSelectDemoScene,
   tourActive = false,
   onToggleTour,
   onUserInteract,
@@ -462,6 +474,7 @@ export function GlobeWorkspace({
   const [showAtmosphere, setShowAtmosphere] = useState(true)
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [timelinePlaying, setTimelinePlaying] = useState(false)
+  const [scenesOpen, setScenesOpen] = useState(false)
   const [projectedLabels, setProjectedLabels] = useState<ProjectedLabel[]>([])
 
   useEffect(() => {
@@ -1668,6 +1681,72 @@ export function GlobeWorkspace({
     onFeedback?.('视角已还原至亚太与全球默认中心', 'default')
   }
 
+  const exportEvidencePng = () => {
+    const renderer = rendererRef.current
+    const scene = sceneRef.current
+    const camera = cameraRef.current
+    if (!renderer || !scene || !camera) {
+      onFeedback?.('三维渲染引擎尚未就绪，暂无法导出截图', 'coral')
+      return
+    }
+    try {
+      renderer.render(scene, camera)
+      const glCanvas = renderer.domElement
+      const out = document.createElement('canvas')
+      out.width = glCanvas.width
+      out.height = glCanvas.height
+      const ctx = out.getContext('2d')
+      if (!ctx) return
+
+      ctx.fillStyle = '#060b14'
+      ctx.fillRect(0, 0, out.width, out.height)
+      ctx.drawImage(glCanvas, 0, 0)
+
+      // Clean non-intrusive provenance & timestamp banner at bottom of exported evidence image
+      const barH = Math.max(46, Math.round(out.height * 0.068))
+      ctx.fillStyle = 'rgba(6, 11, 20, 0.86)'
+      ctx.fillRect(0, out.height - barH, out.width, barH)
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(0, out.height - barH)
+      ctx.lineTo(out.width, out.height - barH)
+      ctx.stroke()
+
+      const now = new Date()
+      const stampUtc = now.toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+      const pad = Math.round(out.width * 0.018)
+      const titleFont = Math.max(14, Math.round(barH * 0.34))
+      const subFont = Math.max(11, Math.round(barH * 0.25))
+
+      ctx.fillStyle = '#e2e8f0'
+      ctx.font = `700 ${titleFont}px system-ui, -apple-system, "Segoe UI", sans-serif`
+      ctx.fillText(
+        `OceanScope 全球港航与空天态势证据图 · ${activeMeta.label}`,
+        pad,
+        out.height - barH + Math.round(barH * 0.44),
+      )
+
+      ctx.fillStyle = '#94a3b8'
+      ctx.font = `500 ${subFont}px system-ui, -apple-system, "Segoe UI", sans-serif`
+      const countsText = `卫星 ${satellites.length} · 航次 ${voyages.length} · 浮标 ${buoys.length} · 航班 ${flights.length} · 地震 ${earthquakes.length} · 光缆 ${cables.length}`
+      ctx.fillText(
+        `${stampUtc}  |  ${countsText}  |  LIVE / MODEL DATA / DERIVED  |  NASA · NOAA · Open-Meteo · USGS · CelesTrak · Fintraffic`,
+        pad,
+        out.height - Math.round(barH * 0.18),
+      )
+
+      const link = document.createElement('a')
+      const fileStamp = now.toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z'
+      link.download = `oceanscope-evidence-${fileStamp}.png`
+      link.href = out.toDataURL('image/png')
+      link.click()
+      onFeedback?.(`已导出高清态势证据图 (${out.width}×${out.height} PNG)`, 'emerald')
+    } catch {
+      onFeedback?.('导出截图失败（浏览器安全策略限制）', 'coral')
+    }
+  }
+
   const activeMeta = EARTH_MODES.find((m) => m.id === earthMode) ?? EARTH_MODES[0]!
   const meteoGridMissing =
     (earthMode === 'temperature' || earthMode === 'wind' || earthMode === 'currents') && !globalGrid
@@ -1696,6 +1775,22 @@ export function GlobeWorkspace({
         </div>
       )}
 
+      {scenesOpen && demoScenes.length > 0 && onSelectDemoScene && (
+        <div className="globe-scene-dock" role="toolbar" aria-label="演示热点快切场景">
+          {demoScenes.map((sceneItem) => (
+            <button
+              key={sceneItem.id}
+              type="button"
+              className="scene-chip-btn"
+              title={sceneItem.description}
+              onClick={() => onSelectDemoScene(sceneItem.id)}
+            >
+              {sceneItem.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Clickable projected non-overlapping 3D callout tags */}
       {showLabels && projectedLabels.length > 0 && (
         <div className="globe-labels-layer">
@@ -1706,6 +1801,14 @@ export function GlobeWorkspace({
               className={`globe-callout is-${item.tone}`}
               style={{ transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
               onClick={() => {
+                if (measureMode && onMeasurePoint) {
+                  onMeasurePoint({
+                    latitude: item.lat,
+                    longitude: item.lon,
+                    label: item.text,
+                  })
+                  return
+                }
                 if (item.satellite) {
                   onSatelliteSelection?.(item.satellite)
                 } else if (item.flight) {
@@ -1990,6 +2093,25 @@ export function GlobeWorkspace({
             setShowStars(next)
             onFeedback?.(next ? '已显示深空星场' : '已隐藏星场背景')
           }}
+        />
+        {demoScenes.length > 0 && onSelectDemoScene && (
+          <GlobePillButton
+            icon={<Bookmark size={13} />}
+            label="场景"
+            tone="violet"
+            active={scenesOpen}
+            onClick={() => {
+              const next = !scenesOpen
+              setScenesOpen(next)
+              onFeedback?.(next ? '已展开 6 大演示热点快切书签栏' : '已收起演示场景栏')
+            }}
+          />
+        )}
+        <GlobePillButton
+          icon={<Camera size={13} />}
+          label="截图"
+          tone="emerald"
+          onClick={exportEvidencePng}
         />
         {onToggleMinimalMode && (
           <GlobePillButton

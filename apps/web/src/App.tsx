@@ -99,7 +99,7 @@ import {
   type WeatherFieldData,
 } from './api/spatial'
 import { loadPlatformStatus, type PlatformStatus } from './api/status'
-import type { CameraTarget, EarthLayerMode } from './components/GlobeWorkspace'
+import type { CameraTarget, DemoSceneItem, EarthLayerMode } from './components/GlobeWorkspace'
 import type { MeasurePointDraft } from './components/globeInteractiveOverlays'
 import { AreaTrendChart, DonutBreakdownChart, MetricRingGauge } from './components/HudCharts'
 import { LiveAisStatusPanel } from './components/LiveAisStatusPanel'
@@ -114,6 +114,7 @@ import {
   HistoryAnalyticsDrawer,
   IntelligenceDrawer,
   RiskCenterDrawer,
+  type LiveFeedHealthItem,
 } from './components/WorkspaceDrawers'
 import {
   decodeUnLocodeFunctions,
@@ -1451,6 +1452,276 @@ export function App() {
   const totalLiveVesselCount =
     (liveAisUsable ? liveVesselsList.length : 0) + (fintrafficData?.total_live_vessels ?? 0)
 
+  const demoScenes: DemoSceneItem[] = useMemo(
+    () => [
+      { id: 'tiangong', label: '天宫过境', description: '飞掠中国天宫空间站并展开官方航天器档案' },
+      { id: 'aurora', label: '南北极光', description: '查看 NOAA 实时极光椭圆环与地磁暴等级' },
+      {
+        id: 'baltic-voyages',
+        label: '波罗的海千船',
+        description: '聚焦波罗的海实时 AIS 与单船多港航次',
+      },
+      {
+        id: 'ndbc-buoy',
+        label: '实测浮标海况',
+        description: '切换全球洋流并对比 NOAA 实体浮标实测与模型',
+      },
+      {
+        id: 'suez-cables',
+        label: '红海苏伊士海缆',
+        description: '聚焦欧亚苏伊士黄金航道与跨洋海底光缆',
+      },
+      {
+        id: 'pacific-quake',
+        label: '环太平洋震中',
+        description: '定位 24h 最强 USGS 地震并查看震情分级解读',
+      },
+    ],
+    [],
+  )
+
+  const handleSelectDemoScene = useCallback(
+    (sceneId: string) => {
+      setActiveView('overview')
+      setSpatialMode('3d')
+      setTourActive(false)
+      setMeasureMode(false)
+      if (sceneId === 'tiangong') {
+        setEarthMode('satellite')
+        setSatellitesVisible(true)
+        const css =
+          satellitesData?.satellites.find((s) => s.object_name.includes('TIANHE')) ??
+          satellitesData?.satellites[0]
+        if (css) {
+          selectSatellite(css)
+        } else {
+          focusCoordinate(116, 30, '近地轨道卫星网', 3.28, false)
+          notify('已飞掠至近地轨道视角（卫星星历同步中）')
+        }
+        return
+      }
+      if (sceneId === 'aurora') {
+        setEarthMode('satellite')
+        setAuroraVisible(true)
+        if (auroraData) {
+          inspectAurora()
+        } else {
+          focusCoordinate(18, 72, '北极极光椭圆', 3.1, false)
+          notify('已飞掠至北极圈极光带（NOAA SWPC 数据同步中）', 'emerald')
+        }
+        return
+      }
+      if (sceneId === 'baltic-voyages') {
+        setEarthMode('satellite')
+        setVesselsVisible(true)
+        setVoyagesVisible(true)
+        setRankTab('voyages')
+        const firstVoy = voyagesData?.voyages[0]
+        if (firstVoy) {
+          selectRealVoyage(firstVoy)
+        } else {
+          focusCoordinate(22.5, 59.5, '波罗的海实船与航次', 2.08, false)
+          notify('已飞掠至波罗的海实时船舶与航次密集区', 'emerald')
+        }
+        return
+      }
+      if (sceneId === 'ndbc-buoy') {
+        setEarthMode('currents')
+        setBuoysVisible(true)
+        setRankTab('buoys')
+        const topBuoy = buoysData?.buoys[0]
+        if (topBuoy) {
+          selectNdbcBuoy(topBuoy)
+        } else {
+          focusCoordinate(-145, 42, '北太平洋海洋浮标网', 2.4, false)
+          notify('已切换全球洋流地球并展示 NOAA NDBC 实体浮标', 'teal')
+        }
+        return
+      }
+      if (sceneId === 'suez-cables') {
+        setEarthMode('satellite')
+        setCablesVisible(true)
+        setCorridorsVisible(true)
+        const suez =
+          corridorsData?.corridors.find((c) => c.corridor_id === 'asia-europe-suez') ??
+          corridorsData?.corridors[0]
+        if (suez) {
+          selectMaritimeCorridor(suez)
+          focusCoordinate(36.5, 22.0, '红海苏伊士海缆与航道', 2.35, false)
+        } else {
+          focusCoordinate(36.5, 22.0, '红海苏伊士海缆与航道', 2.35, false)
+        }
+        return
+      }
+      if (sceneId === 'pacific-quake') {
+        setEarthMode('satellite')
+        setEarthquakesVisible(true)
+        setEonetVisible(true)
+        setRankTab('seismic')
+        if (strongestEarthquake) {
+          selectMapItem({ kind: 'earthquake', record: strongestEarthquake })
+          focusCoordinate(
+            strongestEarthquake.longitude,
+            strongestEarthquake.latitude,
+            strongestEarthquake.place ?? strongestEarthquake.event_id,
+            2.15,
+            false,
+          )
+        } else {
+          focusCoordinate(140, 20, '环太平洋地震带', 2.6, false)
+          notify('当前视口暂无活跃地震记录，可点击“同步官源”拉取 USGS 24h 数据', 'coral')
+        }
+      }
+    },
+    [
+      auroraData,
+      buoysData,
+      corridorsData,
+      focusCoordinate,
+      inspectAurora,
+      notify,
+      satellitesData,
+      selectMapItem,
+      selectMaritimeCorridor,
+      selectNdbcBuoy,
+      selectRealVoyage,
+      selectSatellite,
+      strongestEarthquake,
+      voyagesData,
+    ],
+  )
+
+  const liveFeedHealth: LiveFeedHealthItem[] = useMemo(
+    () => [
+      {
+        id: 'celestrak-satellites',
+        name: 'CelesTrak NORAD 在轨卫星与空间站',
+        domain: '近地空间',
+        state: satellitesData ? satellitesData.source_state : 'OFFLINE',
+        contentLabel: 'MODEL DATA',
+        countText: satellitesData ? `${satellitesData.total_satellites} 颗航天器` : 'OFFLINE',
+        cacheAgeSec: satellitesData?.cache_age_seconds ?? null,
+        coverage: '全球 LEO 空间站（天宫/ISS）与海洋气象极轨星',
+      },
+      {
+        id: 'noaa-aurora',
+        name: 'NOAA SWPC 极光椭圆与行星 Kp 指数',
+        domain: '空间天气',
+        state: auroraData ? auroraData.source_state : 'OFFLINE',
+        contentLabel: 'MODEL DATA',
+        countText: auroraData
+          ? `${auroraData.storm_scale} · ${auroraData.total_points} 网格`
+          : 'OFFLINE',
+        cacheAgeSec: auroraData?.cache_age_seconds ?? null,
+        coverage: '南北极高纬极光椭圆带与 1 分钟地磁估算',
+      },
+      {
+        id: 'noaa-ndbc-buoys',
+        name: 'NOAA NDBC 远洋实体物理浮标网',
+        domain: '海洋实测',
+        state: buoysData ? buoysData.source_state : 'OFFLINE',
+        contentLabel: '物理实测',
+        countText: buoysData
+          ? `${buoysData.returned_stations} / ${buoysData.total_catalog_stations} 浮标`
+          : 'OFFLINE',
+        cacheAgeSec: buoysData?.cache_age_seconds ?? null,
+        coverage: '太平洋、大西洋、墨西哥湾、印度洋与极区实测浮标',
+      },
+      {
+        id: 'nasa-eonet',
+        name: 'NASA EONET v3 全球自然异动事件',
+        domain: '生态与灾情',
+        state: eonetData ? eonetData.source_state : 'OFFLINE',
+        contentLabel: '官源监测',
+        countText: eonetData
+          ? `${eonetData.total_events} 起（冰山 ${eonetData.iceberg_count} / 火山 ${eonetData.volcano_count}）`
+          : 'OFFLINE',
+        cacheAgeSec: eonetData?.cache_age_seconds ?? null,
+        coverage: '全球活跃海冰/冰山、火山、风暴与大型林火',
+      },
+      {
+        id: 'fintraffic-ais',
+        name: 'Fintraffic 芬兰与波罗的海免密钥 AIS',
+        domain: '实时船舶',
+        state: fintrafficData ? fintrafficData.source_state : 'OFFLINE',
+        contentLabel: '实时观测',
+        countText: fintrafficData
+          ? `${fintrafficData.total_live_vessels} 艘实船 · ${fintrafficData.total_port_calls} 靠港`
+          : 'OFFLINE',
+        cacheAgeSec: fintrafficData?.cache_age_seconds ?? null,
+        coverage: '芬兰水域、芬兰湾与波罗的海官方接收网（区外 NO COVERAGE）',
+      },
+      {
+        id: 'fintraffic-voyages',
+        name: '单船多港真实航次链 (Fintraffic + UN/LOCODE)',
+        domain: '船舶航次',
+        state: voyagesData ? voyagesData.source_state : 'OFFLINE',
+        contentLabel: 'DERIVED',
+        countText: voyagesData ? `${voyagesData.total_voyages} 条实船航次` : 'OFFLINE',
+        cacheAgeSec: voyagesData?.cache_age_seconds ?? null,
+        coverage: '北欧至西欧/北海跨海挂靠港口链',
+      },
+      {
+        id: 'telegeography-cables',
+        name: 'TeleGeography 全球海底光缆网络',
+        domain: '海底设施',
+        state: cablesData ? cablesData.source_state : 'OFFLINE',
+        contentLabel: '公开测绘',
+        countText: cablesData
+          ? `${cablesData.returned_cables} / ${cablesData.total_catalog_cables} 条海缆`
+          : 'OFFLINE',
+        cacheAgeSec: cablesData?.cache_age_seconds ?? null,
+        coverage: '全球主要跨洋通信海底光缆抽稀干线',
+      },
+      {
+        id: 'adsb-flights',
+        name: 'adsb.lol + adsbdb 独立实时国际航班',
+        domain: '独立航空',
+        state: flightsData ? flightsData.source_state : 'OFFLINE',
+        contentLabel: 'ADS-B 实测',
+        countText: flightsData
+          ? `${flightsData.total_aircraft} 架在飞 · ${flightsData.routed_count} 条航线弧`
+          : 'OFFLINE',
+        cacheAgeSec: flightsData?.cache_age_seconds ?? null,
+        coverage: '全球 9 大国际枢纽空域 250 海里半径（区外 NO COVERAGE）',
+      },
+      {
+        id: 'gdacs-hazards',
+        name: 'UN / EU GDACS 全球热带气旋与多灾预警',
+        domain: '官方预警',
+        state: hazardsData ? hazardsData.source_state : 'OFFLINE',
+        contentLabel: '官方预警',
+        countText: hazardsData
+          ? `${hazardsData.total_events} 起预警（台风 ${hazardsData.cyclone_count}）`
+          : 'OFFLINE',
+        cacheAgeSec: hazardsData?.cache_age_seconds ?? null,
+        coverage: '全球活跃热带气旋、洪水、火山与海啸预警',
+      },
+      {
+        id: 'openmeteo-global-grid',
+        name: 'Open-Meteo 全球 162 点气象与表层洋流网',
+        domain: '全球气象',
+        state: globalGrid ? globalGrid.source_state : 'OFFLINE',
+        contentLabel: 'MODEL DATA',
+        countText: globalGrid ? `${globalGrid.cells.length} 全球网格点` : 'OFFLINE',
+        cacheAgeSec: globalGrid?.cache_age_seconds ?? null,
+        coverage: '全球 360° 气温、风场、表层洋流与有效波高数值网格',
+      },
+    ],
+    [
+      auroraData,
+      buoysData,
+      cablesData,
+      eonetData,
+      fintrafficData,
+      flightsData,
+      globalGrid,
+      hazardsData,
+      satellitesData,
+      voyagesData,
+    ],
+  )
+
   return (
     <div className={`command-center ${minimalMode ? 'is-minimal-hud' : ''}`}>
       {/* TOP COMMAND HEADER */}
@@ -1903,6 +2174,8 @@ export function App() {
                 highlightedPass={highlightedPass}
                 timeOffsetMinutes={timeOffsetMinutes}
                 onTimeOffsetChange={setTimeOffsetMinutes}
+                demoScenes={demoScenes}
+                onSelectDemoScene={handleSelectDemoScene}
                 tourActive={tourActive}
                 onToggleTour={() => {
                   setTourActive((prev) => {
@@ -2654,6 +2927,7 @@ export function App() {
           <DataProvenanceDrawer
             status={platform.kind === 'ready' ? platform.status : null}
             runs={ingestionRuns}
+            liveFeeds={liveFeedHealth}
             onClose={() => setActiveView('overview')}
           />
         )}

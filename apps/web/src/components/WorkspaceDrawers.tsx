@@ -756,30 +756,96 @@ export function IntelligenceDrawer({
   )
 }
 
+export interface LiveFeedHealthItem {
+  id: string
+  name: string
+  domain: string
+  state: 'LIVE' | 'CACHED' | 'DELAYED' | 'OFFLINE'
+  contentLabel: string
+  countText: string
+  cacheAgeSec: number | null
+  coverage: string
+}
+
 export function DataProvenanceDrawer({
   status,
   runs,
+  liveFeeds = [],
   onClose,
 }: {
   status: PlatformStatus | null
   runs: IngestionDiagnosticsData | null
+  liveFeeds?: LiveFeedHealthItem[]
   onClose: () => void
 }) {
+  const activeFeedCount = liveFeeds.filter((f) => f.state !== 'OFFLINE').length
   return (
     <section className="workspace-drawer" aria-label="数据溯源、采集诊断与系统健康">
       <div className="drawer-header">
         <div>
           <h2>
-            <Database size={16} /> 数据源溯源、采集批次诊断与系统健康
+            <Database size={16} /> 数据源溯源、全链路多域健康矩阵与采集诊断
           </h2>
           <p className="drawer-note">
-            覆盖 PostGIS/Redis 实时连通性、官方来源新鲜度策略及有界采集任务诊断记录。
+            覆盖 PostGIS/Redis 基础设施、数据库官源新鲜度策略、10
+            路扩展空天海地实时源健康状态与有界采集批次诊断。
           </p>
         </div>
         <button type="button" className="secondary-button" onClick={onClose}>
           返回总览
         </button>
       </div>
+
+      {liveFeeds.length > 0 && (
+        <div className="drawer-card is-wide" style={{ marginBottom: '0.75rem' }}>
+          <div className="drawer-subhead">
+            <h3>
+              全链路空天海地实时官源健康矩阵（{activeFeedCount} / {liveFeeds.length} 路活跃）
+            </h3>
+            <span className="content-pill">LIVE / MODEL / DERIVED</span>
+          </div>
+          <div className="runs-table-wrap">
+            <table className="runs-table">
+              <thead>
+                <tr>
+                  <th>数据源名称</th>
+                  <th>所属领域</th>
+                  <th>来源状态</th>
+                  <th>数据属性</th>
+                  <th>当前规模</th>
+                  <th>缓存年龄</th>
+                  <th>覆盖范围说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {liveFeeds.map((feed) => (
+                  <tr key={feed.id}>
+                    <td>
+                      <strong>{feed.name}</strong>
+                    </td>
+                    <td>{feed.domain}</td>
+                    <td>
+                      <StateBadge state={feed.state} />
+                    </td>
+                    <td>
+                      <span className="content-pill">{feed.contentLabel}</span>
+                    </td>
+                    <td>{feed.countText}</td>
+                    <td>
+                      {feed.cacheAgeSec !== null
+                        ? feed.cacheAgeSec < 60
+                          ? `${feed.cacheAgeSec}s`
+                          : `${Math.round(feed.cacheAgeSec / 60)}m`
+                        : '—'}
+                    </td>
+                    <td>{feed.coverage}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="drawer-grid is-provenance-grid">
         <div className="drawer-card">

@@ -2,7 +2,12 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { HistoryAnalyticsDrawer, IntelligenceDrawer, RiskCenterDrawer } from './WorkspaceDrawers'
+import {
+  DataProvenanceDrawer,
+  HistoryAnalyticsDrawer,
+  IntelligenceDrawer,
+  RiskCenterDrawer,
+} from './WorkspaceDrawers'
 
 afterEach(() => {
   cleanup()
@@ -196,5 +201,41 @@ describe('Phase 5-8 Workspace Drawers', () => {
     expect(screen.getByText(/NO COVERAGE for historical AIS/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Shanghai \(CNSHA\)/ }))
     expect(onFocus).toHaveBeenCalledWith(121.47, 31.23, 'Shanghai (CNSHA)')
+  })
+
+  it('renders unified multi-domain live feed health matrix in DataProvenanceDrawer', () => {
+    render(
+      <DataProvenanceDrawer
+        status={null}
+        runs={null}
+        liveFeeds={[
+          {
+            id: 'celestrak',
+            name: 'CelesTrak NORAD 在轨卫星 (TEST DATA)',
+            domain: '近地空间',
+            state: 'LIVE',
+            contentLabel: 'MODEL DATA',
+            countText: '10 颗航天器',
+            cacheAgeSec: 45,
+            coverage: '全球 LEO 轨道',
+          },
+          {
+            id: 'ndbc',
+            name: 'NOAA NDBC 实体浮标 (TEST DATA)',
+            domain: '海洋实测',
+            state: 'OFFLINE',
+            contentLabel: '物理实测',
+            countText: 'OFFLINE',
+            cacheAgeSec: null,
+            coverage: '全球海洋浮标网',
+          },
+        ]}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText(/全链路空天海地实时官源健康矩阵（1 \/ 2 路活跃）/)).toBeInTheDocument()
+    expect(screen.getByText('CelesTrak NORAD 在轨卫星 (TEST DATA)')).toBeInTheDocument()
+    expect(screen.getByText('45s')).toBeInTheDocument()
   })
 })

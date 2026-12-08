@@ -21,27 +21,32 @@ from oceanscope_api.core.http import (
     validate_public_http_url,
 )
 from oceanscope_api.core.settings import Settings
+from oceanscope_api.db.session import get_session
 from oceanscope_api.earthquakes.service import EarthquakeImportReport
 from oceanscope_api.main import create_app
 from oceanscope_api.ports.contracts import FetchedPortDataset, PortSchemaError
 from oceanscope_api.ports.parsers import UnLocodeParser
 from oceanscope_api.risk.engine import (
+    CreateGeofenceCommand,
+    GeofenceSummary,
     RiskEngineService,
     StoredReviewState,
 )
 
 
 class _StubRiskRepo:
-    def find_seismic_port_matches(self, *, min_magnitude: float, radius_km: float, limit: int):
+    def find_seismic_port_matches(
+        self, *, min_magnitude: float, radius_km: float, limit: int
+    ) -> tuple[object, ...]:
         return ()
 
-    def list_historical_ais_observations(self, *, limit: int):
+    def list_historical_ais_observations(self, *, limit: int) -> tuple[object, ...]:
         return ()
 
-    def list_marine_advisory_points(self, *, limit: int):
+    def list_marine_advisory_points(self, *, limit: int) -> tuple[object, ...]:
         return ()
 
-    def get_reviews(self, indicator_ids: tuple[str, ...]):
+    def get_reviews(self, indicator_ids: tuple[str, ...]) -> dict[str, StoredReviewState]:
         return {}
 
     def upsert_review(
@@ -62,13 +67,13 @@ class _StubRiskRepo:
             updated_at=datetime(2026, 12, 8, tzinfo=UTC),
         )
 
-    def list_geofences(self, *, limit: int = 50):
+    def list_geofences(self, *, limit: int = 50) -> tuple[GeofenceSummary, ...]:
         return ()
 
-    def create_geofence(self, command):
+    def create_geofence(self, command: CreateGeofenceCommand) -> GeofenceSummary:
         raise AssertionError("not used in this test")
 
-    def delete_geofence(self, geofence_id):
+    def delete_geofence(self, geofence_id: object) -> bool:
         return True
 
 
@@ -158,7 +163,7 @@ def test_anti_csrf_blocks_simple_form_post_on_refresh_earthquakes() -> None:
         stale_revisions=0,
         artifact_reference="raw/usgs-earthquakes/deadbeef1234.geojson",
     )
-    app.dependency_overrides[data_routes.get_session] = lambda: object()
+    app.dependency_overrides[get_session] = lambda: object()
     with patch.object(data_routes, "execute_earthquake_refresh", return_value=fake_report):
         ok = client.post(
             "/data/refresh/earthquakes?feed=day",

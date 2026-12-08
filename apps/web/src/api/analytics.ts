@@ -1,3 +1,4 @@
+import { getOperatorHeaders } from './ops'
 import type { SourceState } from './status'
 
 export interface PortCountryCount {
@@ -332,11 +333,18 @@ export async function loadIngestionRuns(
   signal?: AbortSignal,
   limit = 25,
 ): Promise<IngestionDiagnosticsData | null> {
-  const data = await fetchOptionalJson<IngestionDiagnosticsData>(
-    `/data/runs?limit=${limit}`,
-    signal,
-  )
-  return data && Array.isArray(data.runs) ? data : null
+  try {
+    const response = await fetch(`/data/runs?limit=${limit}`, {
+      headers: getOperatorHeaders(),
+      signal,
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as IngestionDiagnosticsData
+    return data && Array.isArray(data.runs) ? data : null
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return null
+  }
 }
 
 export async function loadHistorySummary(
@@ -407,11 +415,7 @@ export async function updateRiskReview(
   try {
     const response = await fetch(`/risk/indicators/${encodeURIComponent(indicatorId)}/review`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-OceanScope-Request': '1',
-      },
+      headers: getOperatorHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal,
     })
@@ -441,11 +445,7 @@ export async function createGeofence(payload: {
   try {
     const response = await fetch('/risk/geofences', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-OceanScope-Request': '1',
-      },
+      headers: getOperatorHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     })
     if (!response.ok) {
@@ -461,7 +461,7 @@ export async function deleteGeofence(geofenceId: string): Promise<ActionResult> 
   try {
     const response = await fetch(`/risk/geofences/${encodeURIComponent(geofenceId)}`, {
       method: 'DELETE',
-      headers: { 'X-OceanScope-Request': '1' },
+      headers: getOperatorHeaders(),
     })
     if (!response.ok) {
       return { ok: false, error: await extractProblemError(response, '删除地理围栏失败') }

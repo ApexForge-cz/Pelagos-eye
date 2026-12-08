@@ -28,6 +28,7 @@ import type {
   RiskReviewStatus,
   RiskSeverity,
 } from '../api/analytics'
+import type { AdminTabId } from '../api/ops'
 import type { IngestionRun, PlatformStatus } from '../api/status'
 import { AreaTrendChart } from './HudCharts'
 import { SourceCard } from './SourceCard'
@@ -395,6 +396,7 @@ export function RiskCenterDrawer({
   onCreateGeofence,
   onDeleteGeofence,
   onFocusCoordinate,
+  onOpenAdmin,
   onClose,
 }: {
   riskData: RiskIndicatorsData | null
@@ -411,6 +413,7 @@ export function RiskCenterDrawer({
   }) => Promise<void>
   onDeleteGeofence: (id: string) => Promise<void>
   onFocusCoordinate: (longitude: number, latitude: number, label: string) => void
+  onOpenAdmin?: (tab: AdminTabId) => void
   onClose: () => void
 }) {
   const [ruleFilter, setRuleFilter] = useState<string>('all')
@@ -484,9 +487,20 @@ export function RiskCenterDrawer({
             所有指标仅供人工复核，不构成意图认定、违规判断、碰撞预警或应急指挥结论。
           </p>
         </div>
-        <button type="button" className="secondary-button" onClick={onClose}>
-          返回总览
-        </button>
+        <div className="drawer-header-actions">
+          {onOpenAdmin && (
+            <button
+              type="button"
+              className="secondary-button is-admin-link"
+              onClick={() => onOpenAdmin('risk')}
+            >
+              <ShieldCheck size={14} /> 前往后台批量审批与导出
+            </button>
+          )}
+          <button type="button" className="secondary-button" onClick={onClose}>
+            返回总览
+          </button>
+        </div>
       </div>
 
       {actionError && (
@@ -843,11 +857,13 @@ export function DataProvenanceDrawer({
   status,
   runs,
   liveFeeds = [],
+  onOpenAdmin,
   onClose,
 }: {
   status: PlatformStatus | null
   runs: IngestionDiagnosticsData | null
   liveFeeds?: LiveFeedHealthItem[]
+  onOpenAdmin?: (tab: AdminTabId) => void
   onClose: () => void
 }) {
   const [clockMs, setClockMs] = useState(() => Date.now())
@@ -868,9 +884,29 @@ export function DataProvenanceDrawer({
             路扩展空天海地实时源健康状态与有界采集批次诊断。
           </p>
         </div>
-        <button type="button" className="secondary-button" onClick={onClose}>
-          返回总览
-        </button>
+        <div className="drawer-header-actions">
+          {onOpenAdmin && (
+            <>
+              <button
+                type="button"
+                className="secondary-button is-admin-link"
+                onClick={() => onOpenAdmin('sources')}
+              >
+                <ShieldCheck size={14} /> 后台数据源与同步
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => onOpenAdmin('scheduler')}
+              >
+                定时调度
+              </button>
+            </>
+          )}
+          <button type="button" className="secondary-button" onClick={onClose}>
+            返回总览
+          </button>
+        </div>
       </div>
 
       {liveFeeds.length > 0 && (

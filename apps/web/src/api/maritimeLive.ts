@@ -118,6 +118,65 @@ export interface MaritimeCorridorsResponse {
   corridors: MaritimeCorridor[]
 }
 
+export interface PortStopPoint {
+  un_locode: string
+  name: string
+  country_code: string
+  latitude: number
+  longitude: number
+  role: 'previous' | 'visiting' | 'next'
+}
+
+export interface RealShipVoyage {
+  voyage_id: string
+  vessel_name: string
+  mmsi: string | null
+  imo: number | null
+  nationality: string | null
+  ship_type_label: string | null
+  sog_kn: number | null
+  cog_deg: number | null
+  live_latitude: number | null
+  live_longitude: number | null
+  port_call_timestamp: string | null
+  stops: PortStopPoint[]
+  waypoints: CoordinatePoint[]
+  distance_nm: number
+}
+
+export interface RealShipVoyagesResponse {
+  generated_at: string
+  content_label: 'DERIVED'
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  attribution_text: string
+  coverage: string
+  warning: string
+  total_voyages: number
+  voyages: RealShipVoyage[]
+}
+
+export interface SubmarineCable {
+  cable_id: string
+  name: string
+  color: string
+  length_km_est: number
+  segments: CoordinatePoint[][]
+}
+
+export interface SubmarineCablesResponse {
+  generated_at: string
+  retrieved_at: string
+  source_state: 'LIVE' | 'CACHED'
+  cache_age_seconds: number | null
+  attribution_text: string
+  warning: string
+  source_urls: string[]
+  total_catalog_cables: number
+  returned_cables: number
+  cables: SubmarineCable[]
+}
+
 export async function fetchGdacsHazards(
   options: { refresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<GdacsHazardResponse> {
@@ -160,4 +219,32 @@ export async function fetchMaritimeCorridors(
     throw new Error(`全球海运走廊接口请求失败 (${response.status})`)
   }
   return (await response.json()) as MaritimeCorridorsResponse
+}
+
+export async function fetchRealShipVoyages(
+  options: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<RealShipVoyagesResponse> {
+  const qs = options.refresh ? '?refresh=true' : ''
+  const response = await fetch(`/ais/voyages${qs}`, {
+    signal: options.signal,
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(`真实轮船航次接口请求失败 (${response.status})`)
+  }
+  return (await response.json()) as RealShipVoyagesResponse
+}
+
+export async function fetchSubmarineCables(
+  options: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<SubmarineCablesResponse> {
+  const qs = options.refresh ? '?refresh=true' : ''
+  const response = await fetch(`/ocean/submarine-cables${qs}`, {
+    signal: options.signal,
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(`全球海底光缆接口请求失败 (${response.status})`)
+  }
+  return (await response.json()) as SubmarineCablesResponse
 }

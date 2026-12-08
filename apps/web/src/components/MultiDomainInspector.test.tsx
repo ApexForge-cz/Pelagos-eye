@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MultiDomainInspector } from './MultiDomainInspector'
+
+afterEach(cleanup)
 
 describe('MultiDomainInspector (TEST DATA)', () => {
   it('renders isolated live flight telemetry and route endpoints without mixing maritime terms', () => {
@@ -133,5 +135,119 @@ describe('MultiDomainInspector (TEST DATA)', () => {
     expect(screen.getByText(/全球参考海运走廊/)).toBeInTheDocument()
     expect(screen.getByText('MODEL DATA')).toBeInTheDocument()
     expect(screen.getByText(/8,250/)).toBeInTheDocument()
+  })
+
+  it('renders live satellite ephemeris, real single-ship voyages, and submarine cables', () => {
+    const onFocus = vi.fn()
+    const { rerender } = render(
+      <MultiDomainInspector
+        selection={{
+          kind: 'satellite',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA CelesTrak NORAD GP',
+          satellite: {
+            norad_id: 48274,
+            object_name: 'CSS (TIANHE)',
+            display_name: '中国天宫空间站 (CSS)',
+            object_id: '2021-035A',
+            category: 'station',
+            epoch: '2026-12-08T00:00:00Z',
+            latitude: 31.2,
+            longitude: 121.4,
+            altitude_km: 392.4,
+            velocity_kms: 7.67,
+            inclination_deg: 41.47,
+            period_minutes: 92.4,
+            mean_motion_rev_day: 15.58,
+            orbit_points: [],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText('中国天宫空间站 (CSS)')).toBeInTheDocument()
+    expect(screen.getByText('MODEL DATA')).toBeInTheDocument()
+    expect(screen.getByText(/NORAD #48274/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '定位卫星星下点' }))
+    expect(onFocus).toHaveBeenCalledWith(121.4, 31.2, '中国天宫空间站 (CSS)', 2.35)
+
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'voyage',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA Fintraffic + UN/LOCODE',
+          voyage: {
+            voyage_id: 'ft-voy-1',
+            vessel_name: 'FINNECO III',
+            mmsi: '230690000',
+            imo: 9856854,
+            nationality: 'FI',
+            ship_type_label: 'Cargo',
+            sog_kn: 16.4,
+            cog_deg: 65,
+            live_latitude: 59.82,
+            live_longitude: 23.41,
+            port_call_timestamp: '2026-12-08T02:00:00Z',
+            stops: [
+              {
+                un_locode: 'BEANR',
+                name: 'Antwerpen',
+                country_code: 'BE',
+                latitude: 51.22,
+                longitude: 4.4,
+                role: 'previous',
+              },
+              {
+                un_locode: 'FIHEL',
+                name: 'Helsinki',
+                country_code: 'FI',
+                latitude: 60.16,
+                longitude: 24.95,
+                role: 'visiting',
+              },
+            ],
+            waypoints: [
+              { latitude: 51.22, longitude: 4.4 },
+              { latitude: 60.16, longitude: 24.95 },
+            ],
+            distance_nm: 1020,
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText('FINNECO III')).toBeInTheDocument()
+    expect(screen.getByText('BEANR')).toBeInTheDocument()
+    expect(screen.getByText('FIHEL')).toBeInTheDocument()
+    expect(screen.getByText(/DERIVED · 单船真实挂靠航次/)).toBeInTheDocument()
+
+    rerender(
+      <MultiDomainInspector
+        selection={{
+          kind: 'cable',
+          sourceState: 'LIVE',
+          attribution: 'TEST DATA TeleGeography',
+          cable: {
+            cable_id: 'sea-me-we-5',
+            name: 'SEA-ME-WE 5',
+            color: '#f97316',
+            length_km_est: 20000,
+            segments: [
+              [
+                { latitude: 1.26, longitude: 103.82 },
+                { latitude: 30.0, longitude: 32.5 },
+              ],
+            ],
+          },
+        }}
+        onFocusCoordinate={onFocus}
+      />,
+    )
+
+    expect(screen.getByText('SEA-ME-WE 5')).toBeInTheDocument()
+    expect(screen.getByText(/20,000 公里/)).toBeInTheDocument()
   })
 })

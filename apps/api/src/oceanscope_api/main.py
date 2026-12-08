@@ -18,6 +18,7 @@ from oceanscope_api.api.routes.live_ais import router as live_ais_router
 from oceanscope_api.api.routes.ocean import router as ocean_router
 from oceanscope_api.api.routes.ports import router as ports_router
 from oceanscope_api.api.routes.risk import router as risk_router
+from oceanscope_api.api.routes.space import router as space_router
 from oceanscope_api.api.routes.system import router as system_router
 from oceanscope_api.core.errors import install_exception_handlers
 from oceanscope_api.core.logging import CorrelationIdMiddleware, configure_logging
@@ -93,6 +94,7 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     application.include_router(aviation_router)
     application.include_router(hazards_router)
     application.include_router(fintraffic_router)
+    application.include_router(space_router)
     return application
 
 

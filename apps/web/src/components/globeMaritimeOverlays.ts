@@ -7,6 +7,7 @@ import {
   Group,
   Line,
   LineBasicMaterial,
+  LineSegments,
   Mesh,
   MeshBasicMaterial,
   Points,
@@ -17,7 +18,13 @@ import {
   Vector3,
 } from 'three'
 
-import type { FintrafficVessel, GdacsHazardEvent, MaritimeCorridor } from '../api/maritimeLive'
+import type {
+  FintrafficVessel,
+  GdacsHazardEvent,
+  MaritimeCorridor,
+  RealShipVoyage,
+  SubmarineCable,
+} from '../api/maritimeLive'
 
 export interface CorridorPulse {
   dot: Mesh
@@ -384,6 +391,107 @@ export function buildFintrafficVesselsGroup(vessels: FintrafficVessel[], visible
       line.userData.fintrafficVessel = vessel
       group.add(line)
     }
+  }
+
+  return group
+}
+
+export function buildRealShipVoyagesGroup(
+  voyages: RealShipVoyage[],
+  visible: boolean,
+): { group: Group; pulses: CorridorPulse[] } {
+  const group = new Group()
+  group.name = 'real-ship-voyages'
+  group.visible = visible
+  const pulses: CorridorPulse[] = []
+
+  if (!visible || voyages.length === 0) {
+    return { group, pulses }
+  }
+
+  const lineMat = new LineBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+  })
+  const stopGeo = new SphereGeometry(0.0046, 8, 6)
+  const stopMat = new MeshBasicMaterial({ color: 0xfde68a, toneMapped: false })
+  const shipGeo = new SphereGeometry(0.0062, 8, 6)
+  const shipMat = new MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })
+
+  voyages.slice(0, 42).forEach((voyage, idx) => {
+    if (voyage.waypoints.length < 2) return
+    const pts = slerpOceanChain(voyage.waypoints, EARTH_RADIUS * 1.012, 8)
+    if (pts.length < 2) return
+
+    const line = new Line(new BufferGeometry().setFromPoints(pts), lineMat)
+    line.userData.voyage = voyage
+    group.add(line)
+
+    for (const stop of voyage.stops) {
+      const stopDot = new Mesh(stopGeo, stopMat)
+      stopDot.position.copy(lonLatToVec(stop.longitude, stop.latitude, EARTH_RADIUS * 1.0125))
+      stopDot.userData.voyage = voyage
+      group.add(stopDot)
+    }
+
+    if (pulses.length < 28) {
+      const dot = new Mesh(shipGeo, shipMat)
+      dot.position.copy(pts[0]!)
+      dot.userData.voyage = voyage
+      group.add(dot)
+      pulses.push({
+        dot,
+        pts,
+        phase: (idx * 0.19) % 1,
+        speed: 0.058 + (idx % 4) * 0.012,
+      })
+    }
+  })
+
+  return { group, pulses }
+}
+
+export function buildSubmarineCablesGroup(cables: SubmarineCable[], visible: boolean): Group {
+  const group = new Group()
+  group.name = 'global-submarine-cables'
+  group.visible = visible
+
+  if (!visible || cables.length === 0) {
+    return group
+  }
+
+  // Merge all 110 ocean-floor submarine cables into ONE single GPU LineSegments draw call!
+  const positions: number[] = []
+  for (const cable of cables) {
+    for (const segment of cable.segments) {
+      if (segment.length < 2) continue
+      for (let i = 0; i < segment.length - 1; i += 1) {
+        const a = segment[i]!
+        const b = segment[i + 1]!
+        // Skip antimeridian wrap spikes (> 180 deg jump)
+        if (Math.abs(a.longitude - b.longitude) > 150) continue
+        const va = lonLatToVec(a.longitude, a.latitude, EARTH_RADIUS * 1.0048)
+        const vb = lonLatToVec(b.longitude, b.latitude, EARTH_RADIUS * 1.0048)
+        positions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z)
+      }
+    }
+  }
+
+  if (positions.length >= 6) {
+    const geo = new BufferGeometry()
+    geo.setAttribute('position', new Float32BufferAttribute(positions, 3))
+    const segmentsMesh = new LineSegments(
+      geo,
+      new LineBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      }),
+    )
+    group.add(segmentsMesh)
   }
 
   return group

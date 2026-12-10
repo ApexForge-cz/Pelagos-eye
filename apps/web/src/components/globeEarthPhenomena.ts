@@ -190,7 +190,7 @@ export function buildEonetEventsGroup(events: EonetEventRecord[], visible: boole
     marker.add(halo)
     group.add(marker)
 
-    if (ev.track_points.length >= 2) {
+    if (Array.isArray(ev.track_points) && ev.track_points.length >= 2) {
       const pts = ev.track_points.map((pt) =>
         lonLatToVec(pt.longitude, pt.latitude, EARTH_RADIUS * 1.015),
       )

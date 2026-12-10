@@ -35,7 +35,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install --no-deps -e apps/api && pip install httpx pydantic-settings sqlalchemy geoalchemy2 redis structlog zstandard fastapi
 
       - name: Snapshot real official open datasets (zero fabricated data)
-        run: python scripts/pages/build_static_snapshot.py --output apps/web/public/pages-data
+        run: python scripts/pages/build_static_snapshot.py --output apps/web/public/pages-data --fallback-base-url https://apexforge-cz.github.io/Pelagos-eye/pages-data
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4

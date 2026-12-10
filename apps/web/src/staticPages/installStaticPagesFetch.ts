@@ -11,6 +11,7 @@
  *   honestly report OFFLINE / DATA UNAVAILABLE / NO COVERAGE.
  */
 
+import type { EonetEventRecord, EonetSnapshotResponse, EonetTrackPoint } from '../api/earthLive'
 import type {
   EarthquakeRecord,
   PointWeatherData,
@@ -226,7 +227,7 @@ export function installStaticPagesFetch(): void {
   const nativeFetch = window.fetch.bind(window)
   const snapshotCache = new Map<string, Promise<unknown>>()
   let liveUsgsCache: { fetchedAt: number; records: EarthquakeRecord[] } | null = null
-  let liveEonetCache: { fetchedAt: number; payload: Record<string, unknown> } | null = null
+  let liveEonetCache: { fetchedAt: number; payload: EonetSnapshotResponse } | null = null
 
   const loadSnapshot = (filename: string): Promise<unknown> => {
     const existing = snapshotCache.get(filename)
@@ -415,7 +416,7 @@ export function installStaticPagesFetch(): void {
     }
   }
 
-  const getLiveEonet = async (forceRefresh: boolean): Promise<Record<string, unknown> | null> => {
+  const getLiveEonet = async (forceRefresh: boolean): Promise<EonetSnapshotResponse | null> => {
     const nowMs = Date.now()
     if (!forceRefresh && liveEonetCache && nowMs - liveEonetCache.fetchedAt < 300_000) {
       return liveEonetCache.payload
@@ -441,17 +442,38 @@ export function installStaticPagesFetch(): void {
           }>
         }
         const nowIso = new Date().toISOString()
-        const events = []
+        const events: EonetEventRecord[] = []
         let icebergCount = 0
+        let volcanoCount = 0
+        let stormCount = 0
+        let wildfireCount = 0
         for (const ev of raw.events ?? []) {
-          const geom = ev.geometry?.[ev.geometry.length - 1]
-          const coords = geom?.coordinates
-          if (!ev.id || !ev.title || !coords || coords.length < 2) continue
+          const geoms = ev.geometry ?? []
+          const pointGeoms = geoms.filter(
+            (g) =>
+              g.type === 'Point' &&
+              Array.isArray(g.coordinates) &&
+              g.coordinates.length >= 2 &&
+              Number.isFinite(g.coordinates[0]) &&
+              Number.isFinite(g.coordinates[1]),
+          )
+          const latestGeom = pointGeoms[pointGeoms.length - 1]
+          const coords = latestGeom?.coordinates
+          if (!ev.id || !ev.title || !coords) continue
           const [lon, lat] = coords
-          if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
           const cat = ev.categories?.[0]
           const catId = cat?.id ?? 'unknown'
           if (catId === 'seaLakeIce') icebergCount += 1
+          else if (catId === 'volcanoes') volcanoCount += 1
+          else if (catId === 'severeStorms') stormCount += 1
+          else if (catId === 'wildfires') wildfireCount += 1
+
+          const trackPoints: EonetTrackPoint[] = pointGeoms.slice(-24).map((g) => ({
+            latitude: g.coordinates![1],
+            longitude: g.coordinates![0],
+            date: g.date ?? null,
+          }))
+
           events.push({
             event_id: ev.id,
             title: ev.title,
@@ -459,15 +481,15 @@ export function installStaticPagesFetch(): void {
             category_title: cat?.title ?? 'Natural Event',
             latitude: lat,
             longitude: lon,
-            observed_at: geom?.date ?? null,
-            magnitude_value: geom?.magnitudeValue ?? null,
-            magnitude_unit: geom?.magnitudeUnit ?? null,
-            source_id: ev.sources?.[0]?.id ?? null,
+            latest_date: latestGeom?.date ?? null,
+            magnitude_value: latestGeom?.magnitudeValue ?? null,
+            magnitude_unit: latestGeom?.magnitudeUnit ?? null,
             source_url: ev.sources?.[0]?.url ?? ev.link ?? null,
             eonet_link: ev.link ?? null,
+            track_points: trackPoints,
           })
         }
-        const payload = {
+        const payload: EonetSnapshotResponse = {
           generated_at: nowIso,
           retrieved_at: nowIso,
           source_state: 'LIVE',
@@ -479,6 +501,9 @@ export function installStaticPagesFetch(): void {
           source_urls: [eonetUrl],
           total_events: events.length,
           iceberg_count: icebergCount,
+          volcano_count: volcanoCount,
+          storm_count: stormCount,
+          wildfire_count: wildfireCount,
           events,
         }
         liveEonetCache = { fetchedAt: nowMs, payload }
@@ -488,7 +513,7 @@ export function installStaticPagesFetch(): void {
       // Fallback to cached snapshot below
     }
     const snap = await loadSnapshot('eonet.json')
-    return snap ? (enrichCachedSnapshot(snap) as Record<string, unknown>) : null
+    return snap ? (enrichCachedSnapshot(snap) as EonetSnapshotResponse) : null
   }
 
   const handleApiRequest = async (url: URL, method: string): Promise<Response | null> => {

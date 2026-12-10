@@ -41,11 +41,42 @@ describe('staticPages fetch adapter', () => {
           }),
         )
       }
+      if (url.includes('eonet.gsfc.nasa.gov')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              events: [
+                {
+                  id: 'EONET_1',
+                  title: 'Test Iceberg',
+                  categories: [{ id: 'seaLakeIce', title: 'Sea and Lake Ice' }],
+                  geometry: [
+                    { date: '2026-12-09T00:00:00Z', type: 'Point', coordinates: [-40.0, -60.0] },
+                    { date: '2026-12-10T00:00:00Z', type: 'Point', coordinates: [-39.5, -59.8] },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
       return Promise.resolve(new Response('{}', { status: 404 }))
     })
 
     const { installStaticPagesFetch } = await import('./installStaticPagesFetch')
     installStaticPagesFetch()
+
+    const eonetRes = await window.fetch('/hazards/eonet')
+    expect(eonetRes.status).toBe(200)
+    const eonetBody = (await eonetRes.json()) as {
+      total_events: number
+      iceberg_count: number
+      events: Array<{ track_points: Array<{ latitude: number; longitude: number }> }>
+    }
+    expect(eonetBody.total_events).toBe(1)
+    expect(eonetBody.iceberg_count).toBe(1)
+    expect(eonetBody.events[0]?.track_points).toHaveLength(2)
 
     const searchRes = await window.fetch('/ports?q=shanghai&has_coordinates=true&limit=10')
     expect(searchRes.status).toBe(200)

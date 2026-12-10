@@ -682,8 +682,9 @@ export function GlobeWorkspace({
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy())
     let disposed = false
 
+    const assetBase = `${import.meta.env.BASE_URL}assets/`
     textureLoader.load(
-      '/assets/land_ocean_ice_2048.png',
+      `${assetBase}land_ocean_ice_2048.png`,
       (texture) => {
         if (disposed) {
           texture.dispose()
@@ -700,7 +701,7 @@ export function GlobeWorkspace({
         if (!disposed) callbacksRef.current.onUnavailable()
       },
     )
-    textureLoader.load('/assets/ne_50m_topo_bathy_2048.jpg', (texture) => {
+    textureLoader.load(`${assetBase}ne_50m_topo_bathy_2048.jpg`, (texture) => {
       if (disposed) {
         texture.dispose()
         return
@@ -711,7 +712,7 @@ export function GlobeWorkspace({
       if (u) u.value = texture
       fallbackTopo.dispose()
     })
-    textureLoader.load('/assets/ne_50m_relief_2048.jpg', (texture) => {
+    textureLoader.load(`${assetBase}ne_50m_relief_2048.jpg`, (texture) => {
       if (disposed) {
         texture.dispose()
         return
@@ -3052,7 +3053,12 @@ async function loadBoundaries(
   signal: AbortSignal,
 ) {
   try {
-    const response = await fetch('/assets/ne_110m_admin_0_countries.geojson', { signal })
+    const response = await fetch(
+      `${import.meta.env.BASE_URL}assets/ne_110m_admin_0_countries.geojson`,
+      {
+        signal,
+      },
+    )
     if (!response.ok) return
     const collection = (await response.json()) as BoundaryCollection
     if (signal.aborted) return

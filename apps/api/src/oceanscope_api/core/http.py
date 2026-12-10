@@ -17,12 +17,14 @@ _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
 
 
-def validate_public_http_url(url: str | None, *, require_https: bool = False) -> str | None:
+def validate_public_http_url(
+    url: str | None, *, require_https: bool = False, max_length: int = 2048
+) -> str | None:
     """Validate an external HTTP(S) URL for safe client rendering and storage."""
     if not isinstance(url, str):
         return None
     cleaned = url.strip()
-    if not cleaned or len(cleaned) > 2048:
+    if not cleaned or len(cleaned) > max_length:
         return None
     if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
         return None
@@ -41,7 +43,7 @@ def validate_public_http_url(url: str | None, *, require_https: bool = False) ->
 
 def assert_safe_outbound_url(url: str, *, allow_http: bool = False) -> str:
     """Reject non-HTTP(S) schemes and private/loopback/link-local literal hosts."""
-    validated = validate_public_http_url(url, require_https=not allow_http)
+    validated = validate_public_http_url(url, require_https=not allow_http, max_length=8192)
     if validated is None:
         raise RuntimeError("Outbound URL failed scheme/host safety validation")
     hostname = (urlsplit(validated).hostname or "").strip().lower()

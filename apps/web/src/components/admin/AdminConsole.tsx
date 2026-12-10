@@ -97,6 +97,7 @@ export function AdminConsole({
   }, [])
 
   useEffect(() => {
+    if (import.meta.env.VITE_STATIC_PAGES_MODE === 'true') return
     const controller = new AbortController()
     const timer = window.setTimeout(() => void checkAuth(controller.signal), 0)
     return () => {
@@ -178,7 +179,61 @@ export function AdminConsole({
     setAuditRefreshToken((v) => v + 1)
   }, [loadOverview])
 
+  const isStaticPagesMode = import.meta.env.VITE_STATIC_PAGES_MODE === 'true'
   const hasStoredToken = getStoredOperatorToken() !== null
+
+  if (isStaticPagesMode) {
+    return (
+      <div className="admin-shell">
+        <header className="admin-topbar">
+          <div className="admin-topbar-left">
+            <div className="admin-brand">
+              <OceanScopeLogo size={26} />
+              <div>
+                <strong>OceanScope 运维与治理后台</strong>
+                <span>GitHub Pages 静态公开展示模式 · /admin</span>
+              </div>
+            </div>
+          </div>
+          <div className="admin-topbar-right">
+            <button
+              type="button"
+              className="admin-btn is-primary is-sm"
+              onClick={onBackToCommandCenter}
+            >
+              <ArrowLeft size={13} /> 返回 3D 态势大屏
+            </button>
+          </div>
+        </header>
+        <main className="admin-gate-wrap">
+          <div className="admin-gate-card">
+            <div className="admin-gate-icon">
+              <ShieldCheck size={24} />
+            </div>
+            <h1>当前为 GitHub Pages 静态公开展示版</h1>
+            <p className="admin-subtitle">
+              运维管理后台（PostGIS 库表统计、Redis
+              缓存治理、定时采集调度、电子围栏持久化、告警批量审批与操作审计日志）需要运行完整的
+              FastAPI + PostGIS + Redis 后端服务，无法在纯静态托管页面执行写入。
+            </p>
+            <p className="admin-subtitle">
+              如需体验完整后台治理能力，请克隆仓库并通过本地一键启动器（OceanScope_Launcher.exe）或
+              Docker Compose 启动全栈服务。
+            </p>
+            <div className="admin-gate-actions">
+              <button
+                type="button"
+                className="admin-btn is-primary"
+                onClick={onBackToCommandCenter}
+              >
+                <ArrowLeft size={14} /> 返回 3D 态势大屏继续体验
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    )
+  }
 
   return (
     <div className="admin-shell">

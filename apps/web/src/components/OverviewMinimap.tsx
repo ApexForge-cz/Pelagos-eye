@@ -43,7 +43,9 @@ export function OverviewMinimap({
 
   useEffect(() => {
     const controller = new AbortController()
-    fetch('/assets/ne_110m_admin_0_countries.geojson', { signal: controller.signal })
+    fetch(`${import.meta.env.BASE_URL}assets/ne_110m_admin_0_countries.geojson`, {
+      signal: controller.signal,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { features?: BoundaryFeature[] } | null) => {
         if (!data?.features || controller.signal.aborted) return

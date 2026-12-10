@@ -75,3 +75,6 @@ desktop.ini
 # Local infrastructure overrides and compiled local launchers
 docker-compose.override.yml
 OceanScope_Launcher.exe
+
+# Generated ephemeral GitHub Pages static real-data snapshots
+apps/web/public/pages-data/

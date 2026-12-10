@@ -16,8 +16,27 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'audit',
 ])
 
+function normalizedBasePrefix(): string {
+  const raw = import.meta.env.BASE_URL || '/'
+  return raw.endsWith('/') ? raw.slice(0, -1) : raw
+}
+
+function appRelativePath(pathname: string): string {
+  const prefix = normalizedBasePrefix()
+  if (prefix && pathname.startsWith(prefix)) {
+    const rest = pathname.slice(prefix.length)
+    return rest.startsWith('/') ? rest : `/${rest}`
+  }
+  return pathname
+}
+
+function withBasePath(relativeUrl: string): string {
+  const prefix = normalizedBasePrefix()
+  return `${prefix}${relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`}`
+}
+
 function readRouteFromWindow(): { isAdmin: boolean; tab: AdminTabId } {
-  const path = window.location.pathname
+  const path = appRelativePath(window.location.pathname)
   const isAdmin = path === '/admin' || path.startsWith('/admin/')
   const params = new URLSearchParams(window.location.search)
   const rawTab = params.get('tab') ?? 'overview'
@@ -43,7 +62,7 @@ export function AppShell() {
   }, [])
 
   const navigateToAdmin = useCallback((tab: AdminTabId = 'overview') => {
-    const targetUrl = tab === 'overview' ? '/admin' : `/admin?tab=${tab}`
+    const targetUrl = withBasePath(tab === 'overview' ? '/admin' : `/admin?tab=${tab}`)
     if (window.location.pathname + window.location.search !== targetUrl) {
       window.history.pushState(null, '', targetUrl)
     }
@@ -51,14 +70,15 @@ export function AppShell() {
   }, [])
 
   const updateAdminTab = useCallback((tab: AdminTabId) => {
-    const targetUrl = tab === 'overview' ? '/admin' : `/admin?tab=${tab}`
+    const targetUrl = withBasePath(tab === 'overview' ? '/admin' : `/admin?tab=${tab}`)
     window.history.replaceState(null, '', targetUrl)
     setRoute({ isAdmin: true, tab })
   }, [])
 
   const navigateToCommandCenter = useCallback(() => {
-    if (window.location.pathname !== '/') {
-      window.history.pushState(null, '', '/')
+    const homeUrl = withBasePath('/')
+    if (window.location.pathname !== homeUrl) {
+      window.history.pushState(null, '', homeUrl)
     }
     setRoute({ isAdmin: false, tab: 'overview' })
   }, [])

@@ -46,6 +46,10 @@ export function openLiveAisSocket({
   createWebSocket = (url) => new WebSocket(url) as unknown as LiveAisWebSocket,
   signal,
 }: LiveAisSocketOptions): LiveAisSocketController {
+  if (import.meta.env.VITE_STATIC_PAGES_MODE === 'true') {
+    onConnectionChange(false)
+    return { close: () => {} }
+  }
   const socket = createWebSocket(liveAisSocketUrl(pageUrl))
   let closed = false
   let connected = false

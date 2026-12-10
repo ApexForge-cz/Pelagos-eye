@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import math
 import threading
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 from oceanscope_api.core.errors import SourceDataUnavailableError
@@ -14,6 +16,7 @@ from oceanscope_api.core.http import SingleFlight, safe_bounded_get, validate_pu
 
 GDACS_EVENTS_URL = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
 GDACS_GEOMETRY_URL = "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry"
+GDACS_RSS_URL = "https://www.gdacs.org/xml/rss.xml"
 
 GDACS_ATTRIBUTION = (
     "Global Disaster Alert and Coordination System (GDACS), "
@@ -92,6 +95,7 @@ class GdacsHazardSnapshot:
 
 
 JsonFetcher = Callable[[str, dict[str, Any] | None], dict[str, Any] | None]
+XmlFetcher = Callable[[str], bytes | None]
 
 
 def _default_fetch_json(url: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -116,6 +120,23 @@ def _default_fetch_json(url: str, params: dict[str, Any] | None = None) -> dict[
         raise RuntimeError(f"GDACS upstream error: {exc}") from exc
 
 
+def _default_fetch_xml(url: str) -> bytes | None:
+    headers = {
+        "User-Agent": "OceanScope/1.0 (https://github.com/ApexForge-cz/Pelagos-eye)",
+        "Accept": "application/rss+xml, application/xml, text/xml;q=0.9",
+    }
+    try:
+        return safe_bounded_get(
+            url,
+            headers=headers,
+            timeout_seconds=15.0,
+            max_bytes=4 * 1024 * 1024,
+            allow_404_none=True,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"GDACS RSS upstream error: {exc}") from exc
+
+
 def _as_float(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -135,6 +156,211 @@ def _clean_str(value: Any) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned if cleaned else None
+
+
+def _str_as_float(value: str | None) -> float | None:
+    cleaned = _clean_str(value)
+    if cleaned is None:
+        return None
+    try:
+        num = float(cleaned)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _str_as_int(value: str | None) -> int | None:
+    num = _str_as_float(value)
+    return round(num) if num is not None else None
+
+
+def _parse_rss_datetime_iso(value: str | None) -> str | None:
+    cleaned = _clean_str(value)
+    if cleaned is None:
+        return None
+    try:
+        dt = parsedate_to_datetime(cleaned)
+    except (TypeError, ValueError):
+        return cleaned
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _normalize_gdacs_report_url(value: str | None) -> str | None:
+    cleaned = _clean_str(value)
+    if cleaned is None:
+        return None
+    if cleaned.lower().startswith("http://www.gdacs.org/"):
+        cleaned = "https://www.gdacs.org/" + cleaned[len("http://www.gdacs.org/") :]
+    return validate_public_http_url(cleaned)
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_rss_coordinates(item: ET.Element) -> tuple[float, float] | None:
+    point_el: ET.Element | None = None
+    geo_point_el: ET.Element | None = None
+    for child in item:
+        tag = _local_tag(child.tag)
+        if tag == "point" and point_el is None:
+            point_el = child
+        elif tag == "Point" and geo_point_el is None:
+            geo_point_el = child
+
+    lat: float | None = None
+    lon: float | None = None
+    if point_el is not None and point_el.text:
+        parts = point_el.text.strip().split()
+        if len(parts) >= 2:
+            lat = _str_as_float(parts[0])
+            lon = _str_as_float(parts[1])
+
+    if (lat is None or lon is None) and geo_point_el is not None:
+        for child in geo_point_el:
+            tag = _local_tag(child.tag)
+            if tag == "lat":
+                lat = _str_as_float(child.text)
+            elif tag == "long":
+                lon = _str_as_float(child.text)
+
+    if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+    return lat, lon
+
+
+def _sort_and_truncate_hazards(candidates: list[GdacsHazardEvent]) -> list[GdacsHazardEvent]:
+    # Sort by hazard priority & alert level BEFORE truncating so Red Cyclones/Tsunamis
+    # are never dropped by earlier Green events in the upstream array.
+    severity_order = {"Red": 3, "Orange": 2, "Green": 1}
+    type_order = {"TC": 5, "TS": 4, "VO": 3, "FL": 2, "WF": 1, "DR": 0}
+    candidates.sort(
+        key=lambda item: (
+            type_order.get(item.event_type, 0),
+            severity_order.get(item.alert_level, 0),
+            item.alert_score or 0.0,
+        ),
+        reverse=True,
+    )
+    return candidates[:MAX_HAZARDS]
+
+
+def _parse_gdacs_rss(raw_xml: bytes, now: datetime) -> GdacsHazardSnapshot:
+    lowered = raw_xml.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
+        raise RuntimeError("GDACS RSS payload rejected due to forbidden XML DTD/entity declaration")
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"GDACS RSS XML parse error: {exc}") from exc
+
+    channel = root.find("channel")
+    if channel is None:
+        raise RuntimeError("GDACS RSS response missing channel element")
+
+    parsed_candidates: list[GdacsHazardEvent] = []
+    seen_uids: set[str] = set()
+
+    for item in channel.findall("item"):
+        children_by_tag: dict[str, ET.Element] = {}
+        for child in item:
+            tag = _local_tag(child.tag)
+            if tag not in children_by_tag:
+                children_by_tag[tag] = child
+
+        def _text(name: str, _map: dict[str, ET.Element] = children_by_tag) -> str | None:
+            el = _map.get(name)
+            return _clean_str(el.text) if el is not None else None
+
+        if (_text("temporary") or "").lower() == "true":
+            continue
+
+        event_type = (_text("eventtype") or "").upper()
+        alert_level = _normalize_alert_level(_text("alertlevel"))
+        if event_type == "EQ":
+            continue
+        if event_type == "WF" and alert_level == "Green":
+            continue
+        if event_type not in EVENT_TYPE_LABELS:
+            continue
+
+        coords = _parse_rss_coordinates(item)
+        if coords is None:
+            continue
+        lat, lon = coords
+
+        event_id = _str_as_int(_text("eventid"))
+        if event_id is None:
+            continue
+        event_uid = f"gdacs:{event_type}:{event_id}"
+        if event_uid in seen_uids:
+            continue
+        seen_uids.add(event_uid)
+
+        episode_id = _str_as_int(_text("episodeid"))
+        event_name = _text("eventname")
+        title = _text("title")
+        if event_name:
+            lower_name = event_name.lower()
+            if event_type == "TC" and not any(
+                token in lower_name for token in ("cyclone", "storm", "typhoon", "hurricane")
+            ):
+                name = f"Tropical Cyclone {event_name}"
+            else:
+                name = event_name
+        elif title:
+            name = title
+        else:
+            name = f"{EVENT_TYPE_LABELS[event_type]} #{event_id}"
+
+        sev_el = children_by_tag.get("severity")
+        severity_value = _str_as_float(sev_el.attrib.get("value")) if sev_el is not None else None
+        severity_unit = _clean_str(sev_el.attrib.get("unit")) if sev_el is not None else None
+        severity_text = _clean_str(sev_el.text) if sev_el is not None else None
+
+        parsed_candidates.append(
+            GdacsHazardEvent(
+                event_uid=event_uid,
+                event_type=event_type,
+                event_type_label=EVENT_TYPE_LABELS[event_type],
+                event_id=event_id,
+                episode_id=episode_id,
+                name=name,
+                alert_level=alert_level,
+                alert_score=_str_as_float(_text("alertscore")),
+                country=_text("country"),
+                latitude=round(lat, 4),
+                longitude=round(lon, 4),
+                from_date=_parse_rss_datetime_iso(_text("fromdate")),
+                to_date=_parse_rss_datetime_iso(_text("todate")),
+                severity_value=severity_value,
+                severity_unit=severity_unit,
+                severity_text=severity_text,
+                description=_text("description"),
+                report_url=_normalize_gdacs_report_url(_text("link")),
+                track_points=(),
+                impact_polygon=(),
+            )
+        )
+
+    selected = _sort_and_truncate_hazards(parsed_candidates)
+    cyclone_count = sum(1 for item in selected if item.event_type == "TC")
+
+    return GdacsHazardSnapshot(
+        generated_at=now,
+        retrieved_at=now,
+        source_state="LIVE",
+        cache_age_seconds=0,
+        attribution_text=GDACS_ATTRIBUTION,
+        coverage=GDACS_COVERAGE,
+        warning=GDACS_WARNING,
+        source_urls=(GDACS_RSS_URL, "https://www.gdacs.org/"),
+        total_events=len(selected),
+        cyclone_count=cyclone_count,
+        events=tuple(selected),
+    )
 
 
 def _normalize_alert_level(value: Any) -> Literal["Green", "Orange", "Red"]:
@@ -226,9 +452,17 @@ class GdacsHazardService:
         self,
         *,
         fetch_json: JsonFetcher | None = None,
+        fetch_xml: XmlFetcher | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._fetch_json = fetch_json or _default_fetch_json
+        if fetch_xml is not None:
+            self._fetch_xml: XmlFetcher | None = fetch_xml
+        elif fetch_json is None:
+            self._fetch_xml = _default_fetch_xml
+        else:
+            # Keep unit tests that inject only a mocked fetch_json hermetically offline.
+            self._fetch_xml = None
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
         self._singleflight = SingleFlight()
@@ -278,6 +512,28 @@ class GdacsHazardService:
         )
 
     def _fetch_fresh(self, now: datetime) -> GdacsHazardSnapshot:
+        try:
+            return self._fetch_from_json_api(now)
+        except Exception as primary_exc:
+            if self._fetch_xml is None:
+                raise
+            try:
+                return self._fetch_from_rss(now)
+            except Exception as rss_exc:
+                raise RuntimeError(
+                    f"GDACS primary JSON failed ({primary_exc}); "
+                    f"official RSS fallback failed ({rss_exc})"
+                ) from rss_exc
+
+    def _fetch_from_rss(self, now: datetime) -> GdacsHazardSnapshot:
+        if self._fetch_xml is None:
+            raise RuntimeError("GDACS RSS fallback fetcher is not configured")
+        raw_xml = self._fetch_xml(GDACS_RSS_URL)
+        if not raw_xml:
+            raise RuntimeError("GDACS RSS returned empty response")
+        return _parse_gdacs_rss(raw_xml, now)
+
+    def _fetch_from_json_api(self, now: datetime) -> GdacsHazardSnapshot:
         payload = self._fetch_json(GDACS_EVENTS_URL, None)
         if not isinstance(payload, dict):
             raise RuntimeError("GDACS response was not a JSON object")
@@ -353,19 +609,7 @@ class GdacsHazardService:
                 )
             )
 
-        # Sort by hazard priority & alert level BEFORE truncating so Red Cyclones/Tsunamis
-        # are never dropped by earlier Green events in the upstream array.
-        severity_order = {"Red": 3, "Orange": 2, "Green": 1}
-        type_order = {"TC": 5, "TS": 4, "VO": 3, "FL": 2, "WF": 1, "DR": 0}
-        parsed_candidates.sort(
-            key=lambda item: (
-                type_order.get(item.event_type, 0),
-                severity_order.get(item.alert_level, 0),
-                item.alert_score or 0.0,
-            ),
-            reverse=True,
-        )
-        selected = parsed_candidates[:MAX_HAZARDS]
+        selected = _sort_and_truncate_hazards(parsed_candidates)
 
         def _fetch_tc_geom(
             ev: GdacsHazardEvent,

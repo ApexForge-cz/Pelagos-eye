@@ -15,7 +15,7 @@ from oceanscope_api.api.routes.ocean import get_weather_field_dependency
 from oceanscope_api.aviation.service import AviationFlightService, AviationHubSector
 from oceanscope_api.core.settings import Settings
 from oceanscope_api.fintraffic.service import FintrafficAisService
-from oceanscope_api.hazards.gdacs import GdacsHazardService
+from oceanscope_api.hazards.gdacs import GDACS_RSS_URL, GdacsHazardService
 from oceanscope_api.main import create_app
 from oceanscope_api.ocean.weather_field import (
     MarineWeatherFieldService,
@@ -238,6 +238,137 @@ def test_gdacs_hazards_parses_tropical_cyclone_track_and_filters_green_wildfires
     assert event["alert_level"] == "Orange"
     assert len(event["track_points"]) == 2
     assert len(event["impact_polygon"]) == 4
+
+
+def test_gdacs_falls_back_to_official_rss_when_primary_json_fails() -> None:
+    now = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+
+    def failing_json(url: str, params: dict[str, Any] | None) -> dict[str, Any] | None:
+        _ = (url, params)
+        raise RuntimeError("GDACS primary EVENTS4APP timed out")
+
+    rss_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"
+     xmlns:gdacs="http://www.gdacs.org"
+     xmlns:georss="http://www.georss.org/georss"
+     xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#">
+  <channel>
+    <title>TEST DATA GDACS RSS</title>
+    <item>
+      <title>Green flood alert in Indonesia</title>
+      <description>TEST DATA flood in Indonesia.</description>
+      <link>http://www.gdacs.org/report.aspx?eventtype=FL&amp;eventid=1104310</link>
+      <gdacs:temporary>false</gdacs:temporary>
+      <gdacs:eventtype>FL</gdacs:eventtype>
+      <gdacs:eventid>1104310</gdacs:eventid>
+      <gdacs:episodeid>1</gdacs:episodeid>
+      <gdacs:eventname></gdacs:eventname>
+      <gdacs:alertlevel>Green</gdacs:alertlevel>
+      <gdacs:alertscore>1</gdacs:alertscore>
+      <gdacs:country>Indonesia</gdacs:country>
+      <gdacs:fromdate>Mon, 07 Dec 2026 01:00:00 GMT</gdacs:fromdate>
+      <gdacs:todate>Wed, 09 Dec 2026 01:00:00 GMT</gdacs:todate>
+      <geo:Point><geo:lat>-4.5702</geo:lat><geo:long>103.9250</geo:long></geo:Point>
+      <gdacs:severity unit="" value="0">Magnitude 0</gdacs:severity>
+    </item>
+    <item>
+      <title>Green notification for tropical cyclone KAANI-26</title>
+      <description>TEST DATA Tropical Storm KAANI-26.</description>
+      <link>http://www.gdacs.org/report.aspx?eventtype=TC&amp;eventid=1001355</link>
+      <gdacs:temporary>false</gdacs:temporary>
+      <gdacs:eventtype>TC</gdacs:eventtype>
+      <gdacs:eventid>1001355</gdacs:eventid>
+      <gdacs:episodeid>5</gdacs:episodeid>
+      <gdacs:eventname>KAANI-26</gdacs:eventname>
+      <gdacs:alertlevel>Orange</gdacs:alertlevel>
+      <gdacs:alertscore>2.0</gdacs:alertscore>
+      <gdacs:country></gdacs:country>
+      <gdacs:fromdate>Tue, 08 Dec 2026 00:00:00 GMT</gdacs:fromdate>
+      <gdacs:todate>Wed, 09 Dec 2026 06:00:00 GMT</gdacs:todate>
+      <georss:point>1.4 78.9</georss:point>
+      <gdacs:severity unit="km/h" value="120.3696">Tropical Storm (120 km/h)</gdacs:severity>
+    </item>
+    <item>
+      <title>Green wildfire skipped</title>
+      <gdacs:eventtype>WF</gdacs:eventtype>
+      <gdacs:eventid>1034334</gdacs:eventid>
+      <gdacs:alertlevel>Green</gdacs:alertlevel>
+      <georss:point>-24.6 138.1</georss:point>
+    </item>
+    <item>
+      <title>Earthquake skipped</title>
+      <gdacs:eventtype>EQ</gdacs:eventtype>
+      <gdacs:eventid>1581813</gdacs:eventid>
+      <gdacs:alertlevel>Red</gdacs:alertlevel>
+      <georss:point>-48.8 123.7</georss:point>
+    </item>
+    <item>
+      <title>Temporary flood skipped</title>
+      <gdacs:temporary>true</gdacs:temporary>
+      <gdacs:eventtype>FL</gdacs:eventtype>
+      <gdacs:eventid>1109999</gdacs:eventid>
+      <gdacs:alertlevel>Red</gdacs:alertlevel>
+      <georss:point>10.0 100.0</georss:point>
+    </item>
+  </channel>
+</rss>
+"""
+
+    service = GdacsHazardService(
+        fetch_json=failing_json,
+        fetch_xml=lambda url: rss_xml if url == GDACS_RSS_URL else None,
+        now_fn=lambda: now,
+    )
+    app = create_app(settings=Settings.model_validate({"environment": "test"}))
+    app.dependency_overrides[get_gdacs_dependency] = lambda: service
+    client = TestClient(app)
+
+    resp = client.get("/hazards/gdacs")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source_state"] == "LIVE"
+    assert body["source_urls"][0] == GDACS_RSS_URL
+    assert body["total_events"] == 2
+    assert body["cyclone_count"] == 1
+    first = body["events"][0]
+    assert first["event_uid"] == "gdacs:TC:1001355"
+    assert first["name"] == "Tropical Cyclone KAANI-26"
+    assert first["alert_level"] == "Orange"
+    assert first["latitude"] == 1.4
+    assert first["longitude"] == 78.9
+    assert first["from_date"] == "2026-12-08T00:00:00"
+    assert first["to_date"] == "2026-12-09T06:00:00"
+    assert first["severity_value"] == 120.3696
+    assert first["severity_unit"] == "km/h"
+    assert first["report_url"] == "https://www.gdacs.org/report.aspx?eventtype=TC&eventid=1001355"
+    second = body["events"][1]
+    assert second["event_uid"] == "gdacs:FL:1104310"
+    assert second["latitude"] == -4.5702
+    assert second["longitude"] == 103.925
+
+
+def test_gdacs_rss_fallback_rejects_xml_dtd_entities() -> None:
+    now = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+
+    def failing_json(url: str, params: dict[str, Any] | None) -> dict[str, Any] | None:
+        _ = (url, params)
+        raise RuntimeError("timeout")
+
+    malicious_xml = (
+        b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe "forbidden">]>'
+        b"<rss><channel></channel></rss>"
+    )
+    service = GdacsHazardService(
+        fetch_json=failing_json,
+        fetch_xml=lambda _url: malicious_xml,
+        now_fn=lambda: now,
+    )
+    app = create_app(settings=Settings.model_validate({"environment": "test"}))
+    app.dependency_overrides[get_gdacs_dependency] = lambda: service
+    client = TestClient(app)
+
+    resp = client.get("/hazards/gdacs")
+    assert resp.status_code == 503
 
 
 def test_fintraffic_live_ais_joins_vessels_and_port_calls() -> None:

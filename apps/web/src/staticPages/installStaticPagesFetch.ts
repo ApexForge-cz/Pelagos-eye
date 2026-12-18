@@ -11,13 +11,31 @@
  *   honestly report OFFLINE / DATA UNAVAILABLE / NO COVERAGE.
  */
 
-import type { EonetEventRecord, EonetSnapshotResponse, EonetTrackPoint } from '../api/earthLive'
+import type {
+  AuroraSnapshotResponse,
+  EonetEventRecord,
+  EonetSnapshotResponse,
+  EonetTrackPoint,
+} from '../api/earthLive'
+import type { FintrafficAisResponse, FintrafficPortCall } from '../api/maritimeLive'
 import type {
   EarthquakeRecord,
   PointWeatherData,
   PortRecord,
   RecordProvenance,
 } from '../api/spatial'
+import {
+  buildVesselMetaMap,
+  FINTRAFFIC_LOCATIONS_URL,
+  FINTRAFFIC_PORT_CALLS_URL,
+  FINTRAFFIC_USER_HEADER,
+  FINTRAFFIC_VESSELS_URL,
+  NOAA_AURORA_URL,
+  NOAA_KP_URL,
+  parseFintrafficLocationsPayload,
+  parseFintrafficPortCalls,
+  parseNoaaAuroraPayload,
+} from './liveBrowserFeeds'
 
 interface CompactPortsFile {
   provenance: RecordProvenance
@@ -228,6 +246,17 @@ export function installStaticPagesFetch(): void {
   const snapshotCache = new Map<string, Promise<unknown>>()
   let liveUsgsCache: { fetchedAt: number; records: EarthquakeRecord[] } | null = null
   let liveEonetCache: { fetchedAt: number; payload: EonetSnapshotResponse } | null = null
+  let liveAuroraCache: { fetchedAt: number; payload: AuroraSnapshotResponse } | null = null
+  let liveFintrafficCache: { fetchedAt: number; payload: FintrafficAisResponse } | null = null
+  let liveFintrafficMetaCache: {
+    fetchedAt: number
+    meta: Map<string, Record<string, unknown>>
+  } | null = null
+  let liveFintrafficPortCallsCache: {
+    fetchedAt: number
+    data: { total: number; records: FintrafficPortCall[] }
+  } | null = null
+  let fintrafficInflight: Promise<FintrafficAisResponse | null> | null = null
 
   const loadSnapshot = (filename: string): Promise<unknown> => {
     const existing = snapshotCache.get(filename)
@@ -516,6 +545,154 @@ export function installStaticPagesFetch(): void {
     return snap ? (enrichCachedSnapshot(snap) as EonetSnapshotResponse) : null
   }
 
+  const getLiveFintrafficAis = async (
+    forceRefresh: boolean,
+    limit: number,
+  ): Promise<FintrafficAisResponse | null> => {
+    const boundedLimit = Math.max(1, Math.min(1000, Math.round(limit || 400)))
+    const nowMs = Date.now()
+
+    const sliceCached = (
+      entry: { fetchedAt: number; payload: FintrafficAisResponse },
+      asCached: boolean,
+    ): FintrafficAisResponse => {
+      const sliced = entry.payload.vessels.slice(0, boundedLimit)
+      return {
+        ...entry.payload,
+        generated_at: new Date().toISOString(),
+        source_state: asCached ? 'CACHED' : 'LIVE',
+        cache_age_seconds: asCached
+          ? Math.max(0, Math.floor((Date.now() - entry.fetchedAt) / 1000))
+          : 0,
+        returned_vessels: sliced.length,
+        vessels: sliced,
+      }
+    }
+
+    if (!forceRefresh && liveFintrafficCache && nowMs - liveFintrafficCache.fetchedAt < 45_000) {
+      return sliceCached(liveFintrafficCache, false)
+    }
+
+    const runLiveFetch = async (): Promise<FintrafficAisResponse | null> => {
+      const ftHeaders = {
+        Accept: 'application/json',
+        'Digitraffic-User': FINTRAFFIC_USER_HEADER,
+      }
+      const fromEpochMs = Date.now() - 30 * 60_000
+      const locUrl = `${FINTRAFFIC_LOCATIONS_URL}?from=${fromEpochMs}`
+
+      const needMeta =
+        forceRefresh ||
+        !liveFintrafficMetaCache ||
+        Date.now() - liveFintrafficMetaCache.fetchedAt >= 15 * 60_000
+      const needPortCalls =
+        forceRefresh ||
+        !liveFintrafficPortCallsCache ||
+        Date.now() - liveFintrafficPortCallsCache.fetchedAt >= 5 * 60_000
+
+      try {
+        const [locRes, metaMap, portCalls] = await Promise.all([
+          nativeFetch(locUrl, { headers: ftHeaders }),
+          needMeta
+            ? nativeFetch(FINTRAFFIC_VESSELS_URL, { headers: ftHeaders })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((raw) => {
+                  const built = buildVesselMetaMap(raw)
+                  if (built.size > 0) {
+                    liveFintrafficMetaCache = { fetchedAt: Date.now(), meta: built }
+                    return built
+                  }
+                  return liveFintrafficMetaCache?.meta ?? new Map<string, Record<string, unknown>>()
+                })
+                .catch(
+                  () => liveFintrafficMetaCache?.meta ?? new Map<string, Record<string, unknown>>(),
+                )
+            : Promise.resolve(liveFintrafficMetaCache!.meta),
+          needPortCalls
+            ? nativeFetch(FINTRAFFIC_PORT_CALLS_URL, { headers: ftHeaders })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((raw) => {
+                  const parsed = parseFintrafficPortCalls(raw)
+                  if (parsed.total > 0) {
+                    liveFintrafficPortCallsCache = { fetchedAt: Date.now(), data: parsed }
+                    return parsed
+                  }
+                  return liveFintrafficPortCallsCache?.data ?? { total: 0, records: [] }
+                })
+                .catch(() => liveFintrafficPortCallsCache?.data ?? { total: 0, records: [] })
+            : Promise.resolve(liveFintrafficPortCallsCache!.data),
+        ])
+
+        if (locRes.ok) {
+          const locRaw = (await locRes.json()) as unknown
+          const full = parseFintrafficLocationsPayload(
+            locRaw,
+            metaMap,
+            portCalls,
+            new Date().toISOString(),
+            1000,
+          )
+          if (full) {
+            liveFintrafficCache = { fetchedAt: Date.now(), payload: full }
+            return sliceCached(liveFintrafficCache, false)
+          }
+        }
+      } catch {
+        // Fall through to valid bounded cache or official build snapshot
+      }
+
+      if (liveFintrafficCache && Date.now() - liveFintrafficCache.fetchedAt <= 15 * 60_000) {
+        return sliceCached(liveFintrafficCache, true)
+      }
+      const snap = await loadSnapshot('fintraffic.json')
+      if (!snap) return null
+      const cachedSnap = enrichCachedSnapshot(snap) as FintrafficAisResponse
+      const sliced = Array.isArray(cachedSnap.vessels)
+        ? cachedSnap.vessels.slice(0, boundedLimit)
+        : []
+      return {
+        ...cachedSnap,
+        returned_vessels: sliced.length,
+        vessels: sliced,
+      }
+    }
+
+    if (!forceRefresh && fintrafficInflight) {
+      return fintrafficInflight
+    }
+    const task = runLiveFetch().finally(() => {
+      if (fintrafficInflight === task) fintrafficInflight = null
+    })
+    fintrafficInflight = task
+    return task
+  }
+
+  const getLiveAurora = async (forceRefresh: boolean): Promise<AuroraSnapshotResponse | null> => {
+    const nowMs = Date.now()
+    if (!forceRefresh && liveAuroraCache && nowMs - liveAuroraCache.fetchedAt < 10 * 60_000) {
+      return liveAuroraCache.payload
+    }
+    try {
+      const [auroraRes, kpRes] = await Promise.all([
+        nativeFetch(NOAA_AURORA_URL, { headers: { Accept: 'application/json' } }),
+        nativeFetch(NOAA_KP_URL, { headers: { Accept: 'application/json' } }).catch(() => null),
+      ])
+      if (auroraRes.ok) {
+        const auroraRaw = (await auroraRes.json()) as unknown
+        const kpRaw = kpRes && kpRes.ok ? ((await kpRes.json()) as unknown) : null
+        const parsed = parseNoaaAuroraPayload(auroraRaw, kpRaw, new Date().toISOString())
+        if (parsed) {
+          liveAuroraCache = { fetchedAt: Date.now(), payload: parsed }
+          return parsed
+        }
+      }
+    } catch {
+      // Fallback to build-time CACHED official NOAA snapshot
+    }
+    const snap = await loadSnapshot('aurora.json')
+    return snap ? (enrichCachedSnapshot(snap) as AuroraSnapshotResponse) : null
+  }
+
   const handleApiRequest = async (url: URL, method: string): Promise<Response | null> => {
     const path = url.pathname
 
@@ -587,6 +764,22 @@ export function installStaticPagesFetch(): void {
             },
             source_published_at: nowIso,
             source_retrieved_at: nowIso,
+            latest_run: null,
+          },
+          {
+            slug: 'fintraffic-live-ais',
+            display_name: 'Fintraffic Digitraffic AIS (Live CORS)',
+            state: liveFintrafficCache ? 'LIVE' : 'CACHED',
+            availability: 'AVAILABLE',
+            cache_age_seconds: liveFintrafficCache ? 0 : age,
+            freshness: {
+              age_seconds: liveFintrafficCache ? 0 : age,
+              live_ttl_seconds: 60,
+              delayed_ttl_seconds: 900,
+              cache_ttl_seconds: 86400,
+            },
+            source_published_at: liveFintrafficCache?.payload.data_updated_at ?? builtAt,
+            source_retrieved_at: liveFintrafficCache?.payload.retrieved_at ?? builtAt,
             latest_run: null,
           },
         ],
@@ -844,6 +1037,18 @@ export function installStaticPagesFetch(): void {
       return payload ? jsonResponse(payload) : jsonResponse({ detail: 'DATA UNAVAILABLE' }, 503)
     }
 
+    if (path === '/ais/fintraffic') {
+      const refresh = url.searchParams.get('refresh') === 'true'
+      const limit = Number(url.searchParams.get('limit') ?? 400) || 400
+      const payload = await getLiveFintrafficAis(refresh, limit)
+      return payload ? jsonResponse(payload) : jsonResponse({ detail: 'DATA UNAVAILABLE' }, 503)
+    }
+
+    if (path === '/space/aurora') {
+      const payload = await getLiveAurora(url.searchParams.get('refresh') === 'true')
+      return payload ? jsonResponse(payload) : jsonResponse({ detail: 'DATA UNAVAILABLE' }, 503)
+    }
+
     if (path === '/ocean/route-plan') {
       return jsonResponse(buildGreatCircleRoute(url.searchParams))
     }
@@ -856,8 +1061,6 @@ export function installStaticPagesFetch(): void {
       '/ocean/buoys': 'buoys.json',
       '/hazards/gdacs': 'gdacs.json',
       '/space/satellites': 'satellites.json',
-      '/space/aurora': 'aurora.json',
-      '/ais/fintraffic': 'fintraffic.json',
       '/ais/voyages': 'voyages.json',
       '/aviation/flights': 'flights.json',
     }

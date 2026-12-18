@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import type { LiveAisPosition } from '../api/liveAis'
 import type { LiveAisClientState } from '../api/liveAisState'
+import type { FintrafficAisResponse, FintrafficVessel } from '../api/maritimeLive'
 import { LIVE_AIS_MAP_LIMIT, visibleLiveAisPositions } from './liveAisVesselLayer'
 
 export const ACCESSIBLE_AIS_LIST_LIMIT = 100
@@ -12,6 +13,9 @@ interface LiveAisVesselInspectorProps {
   transportConnected: boolean
   selectedMmsi: string | null
   onSelect: (position: LiveAisPosition) => void
+  fintrafficFallback?: FintrafficAisResponse | null
+  selectedFintrafficMmsi?: string | null
+  onSelectFintraffic?: (vessel: FintrafficVessel) => void
 }
 
 const NAV_STATUS_ZH: Record<number, string> = {
@@ -32,6 +36,9 @@ export function LiveAisVesselInspector({
   transportConnected,
   selectedMmsi,
   onSelect,
+  fintrafficFallback = null,
+  selectedFintrafficMmsi = null,
+  onSelectFintraffic,
 }: LiveAisVesselInspectorProps) {
   const [now, setNow] = useState(() => Date.now())
 
@@ -46,19 +53,68 @@ export function LiveAisVesselInspector({
   )
   const listedPositions = visiblePositions.slice(0, ACCESSIBLE_AIS_LIST_LIMIT)
   const selected = visiblePositions.find((position) => position.mmsi === selectedMmsi) ?? null
-  const unavailable = availabilityMessage(state, transportConnected, now)
+  const useFintrafficFallback =
+    !transportConnected &&
+    fintrafficFallback !== null &&
+    Array.isArray(fintrafficFallback.vessels) &&
+    fintrafficFallback.vessels.length > 0
+  const fintrafficListed = useFintrafficFallback
+    ? fintrafficFallback.vessels.slice(0, ACCESSIBLE_AIS_LIST_LIMIT)
+    : []
+  const unavailable = useFintrafficFallback
+    ? null
+    : availabilityMessage(state, transportConnected, now)
 
   return (
     <section className="live-ais-vessels" aria-label="实时 AIS 船舶位置观测">
       <div className="live-ais-vessels-heading">
         <div>
-          <p className="panel-kicker">当前实时观测</p>
+          <p className="panel-kicker">
+            {useFintrafficFallback
+              ? `Fintraffic 官源 · ${fintrafficFallback.source_state}`
+              : '当前实时观测'}
+          </p>
           <h3>在航船舶位置</h3>
         </div>
-        <span>{visiblePositions.length}</span>
+        <span>
+          {useFintrafficFallback ? fintrafficFallback.total_live_vessels : visiblePositions.length}
+        </span>
       </div>
 
-      {unavailable ? (
+      {useFintrafficFallback ? (
+        <>
+          <p className="live-ais-list-note">
+            当前展示 {fintrafficListed.length} / {fintrafficFallback.total_live_vessels} 艘
+            Fintraffic 官方在航船舶（{fintrafficFallback.source_state}）
+          </p>
+          <ul className="live-ais-vessel-list" aria-label="Fintraffic 实时 AIS 船舶列表">
+            {fintrafficListed.map((vessel) => (
+              <li key={vessel.mmsi}>
+                <button
+                  type="button"
+                  aria-pressed={selectedFintrafficMmsi === vessel.mmsi}
+                  onClick={() => onSelectFintraffic?.(vessel)}
+                >
+                  <span className="live-ais-vessel-symbol" aria-hidden="true">
+                    <Navigation size={12} />
+                  </span>
+                  <span>
+                    <strong>{vessel.name ?? `MMSI ${vessel.mmsi}`}</strong>
+                    <small>
+                      MMSI {vessel.mmsi} ·{' '}
+                      {vessel.sog_kn !== null ? `${vessel.sog_kn.toFixed(1)} kn` : '航速未知'}
+                      {vessel.destination ? ` · → ${vessel.destination}` : ''}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="live-ais-selection-help">
+            点击任意船舶可飞掠定位并查看航速、航向、船型与 Fintraffic CC BY 4.0 官源溯源。
+          </p>
+        </>
+      ) : unavailable ? (
         <div className="live-ais-vessels-empty" data-state={unavailable.label}>
           <CircleAlert size={15} />
           <div>

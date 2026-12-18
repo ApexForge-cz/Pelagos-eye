@@ -951,6 +951,9 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
 
   // Live AIS same-origin WebSocket with bounded exponential-backoff auto-reconnect
   useEffect(() => {
+    if (import.meta.env.VITE_STATIC_PAGES_MODE === 'true') {
+      return
+    }
     const controller = new AbortController()
     let socket: ReturnType<typeof openLiveAisSocket> | null = null
     let reconnectTimer: number | null = null
@@ -1150,26 +1153,7 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
       if (document.hidden) return
       tickCount += 1
 
-      // Every 2 min: silent platform status, risk indicators, and viewport snapshot update
-      void loadPlatformStatus()
-        .then((status) => setPlatform({ kind: 'ready', status }))
-        .catch(() => {})
-      void loadRiskIndicators()
-        .then((risks) => {
-          if (risks) setRiskData(risks)
-        })
-        .catch(() => {})
-      const activeBounds = boundsRef.current
-      if (activeBounds) {
-        const seq = ++spatialSeqRef.current
-        void loadSpatialSnapshot(activeBounds)
-          .then((snapshot) => {
-            if (spatialSeqRef.current === seq) setSpatial(snapshot)
-          })
-          .catch(() => {})
-      }
-
-      // Every 2 min: also refresh keyless Fintraffic Baltic live AIS & real single-ship voyages
+      // Every 1 min: refresh keyless Fintraffic Baltic live AIS vessel positions
       void fetchFintrafficAis({ limit: 400 })
         .then((data) => {
           if (Array.isArray(data.vessels)) {
@@ -1178,17 +1162,38 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
           }
         })
         .catch(() => {})
-      void fetchRealShipVoyages()
-        .then((data) => {
-          if (Array.isArray(data.voyages)) {
-            setVoyagesData(data)
-            setFeedStatuses((prev) => ({ ...prev, voyages: 'ready' }))
-          }
-        })
-        .catch(() => {})
 
-      // Every 4 min (tick 2, 4, 6...): pull fresh official USGS 24h feed & live ADS-B flights
+      // Every 2 min: silent platform status, risk indicators, viewport snapshot & real voyages update
       if (tickCount % 2 === 0) {
+        void loadPlatformStatus()
+          .then((status) => setPlatform({ kind: 'ready', status }))
+          .catch(() => {})
+        void loadRiskIndicators()
+          .then((risks) => {
+            if (risks) setRiskData(risks)
+          })
+          .catch(() => {})
+        const activeBounds = boundsRef.current
+        if (activeBounds) {
+          const seq = ++spatialSeqRef.current
+          void loadSpatialSnapshot(activeBounds)
+            .then((snapshot) => {
+              if (spatialSeqRef.current === seq) setSpatial(snapshot)
+            })
+            .catch(() => {})
+        }
+        void fetchRealShipVoyages()
+          .then((data) => {
+            if (Array.isArray(data.voyages)) {
+              setVoyagesData(data)
+              setFeedStatuses((prev) => ({ ...prev, voyages: 'ready' }))
+            }
+          })
+          .catch(() => {})
+      }
+
+      // Every 4 min (tick 4, 8, 12...): pull fresh official USGS 24h feed & live ADS-B flights
+      if (tickCount % 4 === 0) {
         void refreshEarthquakesFeed('day').catch(() => {})
         void fetchLiveFlights({ refresh: false })
           .then((data) => {
@@ -1200,8 +1205,8 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
           .catch(() => {})
       }
 
-      // Every 10 min (tick 5, 10, 15...): refresh Open-Meteo global grid, GDACS hazards, corridors & satellites
-      if (tickCount % 5 === 0) {
+      // Every 10 min (tick 10, 20, 30...): refresh Open-Meteo global grid, GDACS hazards, corridors & satellites
+      if (tickCount % 10 === 0) {
         void Promise.all([loadWeatherField(false), loadGlobalWeatherGrid(false)])
           .then(([wField, gGrid]) => {
             if (wField && Array.isArray(wField.stations)) setWeatherField(wField)
@@ -1257,7 +1262,7 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
           })
           .catch(() => {})
       }
-    }, 120_000)
+    }, 60_000)
 
     return () => window.clearInterval(intervalId)
   }, [autoRefreshEnabled])
@@ -1812,7 +1817,11 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
       portSummary?.total_ports ?? (spatial?.ports.kind === 'ready' ? spatial.ports.total : 0)
     const histCount = historySummary?.total_positions ?? 0
     const eqCount = spatial?.earthquakes.kind === 'ready' ? spatial.earthquakes.total : 0
-    const liveCount = liveAisUsable ? liveVesselsList.length : 0
+    const fintrafficCount = fintrafficData?.total_live_vessels ?? 0
+    const liveCount = liveAisUsable ? liveVesselsList.length : fintrafficCount
+    const liveStateLabel = liveAisUsable
+      ? (liveAis.status?.source_state ?? 'OFFLINE')
+      : (fintrafficData?.source_state ?? 'OFFLINE')
     return [
       {
         id: 'ports',
@@ -1867,12 +1876,17 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
         label: '实时 AIS',
         value: liveCount,
         color: '#34d399',
-        stateLabel: liveAisUsable ? (liveAis.status?.source_state ?? 'OFFLINE') : 'OFFLINE',
-        detail: liveAisUsable ? `${liveCount} 艘` : 'OFFLINE',
+        stateLabel: liveStateLabel,
+        detail: liveCount > 0 ? `${liveCount.toLocaleString()} 艘` : 'OFFLINE',
         onClick: () => {
           setVesselsVisible(true)
           focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.05)
-          notify('已定位芬兰湾 Pelyr Live AIS 实时船舶区', 'emerald')
+          notify(
+            liveAisUsable
+              ? '已定位芬兰湾 Pelyr Live AIS 实时船舶区'
+              : '已定位芬兰湾 Fintraffic 官方实时船舶区',
+            'emerald',
+          )
         },
       },
     ]
@@ -1884,6 +1898,7 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
     liveAisUsable,
     liveVesselsList.length,
     liveAis.status,
+    fintrafficData,
     strongestEarthquake,
     focusCoordinate,
     selectMapItem,
@@ -3403,7 +3418,12 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
                   onClick={() => {
                     setVesselsVisible(true)
                     focusCoordinate(25.0, 60.0, '芬兰湾 Live AIS', 2.05)
-                    notify('已飞往芬兰湾查看 Pelyr 实时船舶', 'emerald')
+                    notify(
+                      liveAisUsable
+                        ? '已飞往芬兰湾查看 Pelyr 实时船舶'
+                        : '已飞往芬兰湾查看 Fintraffic 官方实时船舶',
+                      'emerald',
+                    )
                   }}
                 >
                   <Ship size={14} className="kpi-ico is-green" aria-hidden="true" />
@@ -3587,12 +3607,17 @@ export function App({ onOpenAdmin, initialFocus = null }: AppProps = {}) {
                       gap={liveAis.gap}
                       transportConnected={liveAisTransportConnected}
                       transportIssue={liveAisTransportIssue}
+                      fintrafficFallback={fintrafficData}
+                      staticPagesMode={import.meta.env.VITE_STATIC_PAGES_MODE === 'true'}
                     />
                     <LiveAisVesselInspector
                       state={liveAis}
                       transportConnected={liveAisTransportConnected}
                       selectedMmsi={selectedLiveAisMmsi}
                       onSelect={selectLiveAisPosition}
+                      fintrafficFallback={fintrafficData}
+                      selectedFintrafficMmsi={null}
+                      onSelectFintraffic={selectFintrafficVessel}
                     />
                   </div>
                 )}

@@ -2,6 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { LiveAisGapEvent, LiveAisStatusEvent } from '../api/liveAis'
+import type { FintrafficAisResponse } from '../api/maritimeLive'
 
 import { LiveAisStatusPanel } from './LiveAisStatusPanel'
 
@@ -71,5 +72,39 @@ describe('LiveAisStatusPanel', () => {
     expect(screen.queryByText('试点覆盖区')).not.toBeInTheDocument()
     expect(screen.getByText('已断开')).toBeInTheDocument()
     expect(screen.getAllByText('DATA UNAVAILABLE')).toHaveLength(3)
+  })
+
+  it('presents honest Fintraffic live AIS status when WebSocket is unavailable in static mode', () => {
+    const fintrafficLive: FintrafficAisResponse = {
+      generated_at: '2026-12-18T03:35:00Z',
+      retrieved_at: '2026-12-18T03:35:00Z',
+      data_updated_at: '2026-12-18T03:34:30Z',
+      source_state: 'LIVE',
+      cache_age_seconds: 0,
+      attribution_text: 'TEST DATA Fintraffic',
+      coverage: 'TEST DATA Baltic',
+      warning: 'TEST DATA warning',
+      source_urls: ['https://meri.digitraffic.fi/api/ais/v1/locations'],
+      total_live_vessels: 643,
+      returned_vessels: 400,
+      total_port_calls: 190,
+      vessels: [],
+      port_calls: [],
+    }
+
+    render(
+      <LiveAisStatusPanel
+        status={null}
+        transportConnected={false}
+        fintrafficFallback={fintrafficLive}
+        staticPagesMode
+      />,
+    )
+
+    expect(screen.getByText('官源实时直连')).toBeInTheDocument()
+    expect(screen.getByText('Fintraffic · LIVE')).toBeInTheDocument()
+    expect(screen.getByText('LIVE')).toBeInTheDocument()
+    expect(screen.getByText('OFFLINE（静态模式）')).toBeInTheDocument()
+    expect(screen.queryByText(/WebSocket 连接已断开/)).not.toBeInTheDocument()
   })
 })

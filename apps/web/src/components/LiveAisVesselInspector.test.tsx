@@ -5,6 +5,7 @@ import sharedFixture from '../../../../test-fixtures/live-ais/v1-server-events.j
 
 import type { LiveAisPosition, LiveAisServerEvent } from '../api/liveAis'
 import { createInitialLiveAisState, reduceLiveAisEvent } from '../api/liveAisState'
+import type { FintrafficAisResponse } from '../api/maritimeLive'
 import { ACCESSIBLE_AIS_LIST_LIMIT, LiveAisVesselInspector } from './LiveAisVesselInspector'
 
 const events = sharedFixture.events as LiveAisServerEvent[]
@@ -185,5 +186,60 @@ describe('LiveAisVesselInspector', () => {
 
     expect(screen.queryByText('MMSI 999000001')).not.toBeInTheDocument()
     expect(screen.getByText('当前暂无船舶观测')).toBeInTheDocument()
+  })
+
+  it('renders live Fintraffic vessels and invokes selection callback when WebSocket is disconnected', () => {
+    const onSelectFintraffic = vi.fn()
+    const fintrafficFallback: FintrafficAisResponse = {
+      generated_at: '2026-12-18T03:35:00Z',
+      retrieved_at: '2026-12-18T03:35:00Z',
+      data_updated_at: '2026-12-18T03:34:30Z',
+      source_state: 'LIVE',
+      cache_age_seconds: 0,
+      attribution_text: 'TEST DATA Fintraffic',
+      coverage: 'TEST DATA Baltic',
+      warning: 'TEST DATA warning',
+      source_urls: ['https://meri.digitraffic.fi/api/ais/v1/locations'],
+      total_live_vessels: 1,
+      returned_vessels: 1,
+      total_port_calls: 12,
+      vessels: [
+        {
+          mmsi: '230123456',
+          name: 'TEST DATA FINLANDIA',
+          imo: 9214379,
+          call_sign: 'OJAA',
+          ship_type_code: 69,
+          ship_type_label: 'Passenger / Ferry',
+          destination: 'HELSINKI',
+          draught_m: 6.5,
+          latitude: 60.15,
+          longitude: 24.95,
+          sog_kn: 17.8,
+          cog_deg: 210,
+          heading_deg: 211,
+          nav_status_code: 0,
+          nav_status_label: 'Under way using engine',
+          position_timestamp: '2026-12-18T03:34:00Z',
+        },
+      ],
+      port_calls: [],
+    }
+
+    render(
+      <LiveAisVesselInspector
+        state={state}
+        transportConnected={false}
+        selectedMmsi={null}
+        onSelect={vi.fn()}
+        fintrafficFallback={fintrafficFallback}
+        selectedFintrafficMmsi={null}
+        onSelectFintraffic={onSelectFintraffic}
+      />,
+    )
+
+    expect(screen.queryByText(/WebSocket 连接已断开/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /TEST DATA FINLANDIA/ }))
+    expect(onSelectFintraffic).toHaveBeenCalledWith(fintrafficFallback.vessels[0])
   })
 })
